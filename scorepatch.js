@@ -1,9 +1,9 @@
-/* scorepatch V55 - V54 + split Primary and Secondary into two side-by-side charts, big number labels */
+/* scorepatch V56 - V55 + merge legacy sales_blinkit (May-Jul '26) into Secondary chart as fallback for pre-Dcluttr months */
 (function(){
   const SB_URL = 'https://cikyevecsuamzndxfpir.supabase.co/rest/v1/';
   const SB_KEY = 'sb_publishable_GOTgzhOGd5ZEhwRFqJhDOQ_LEAmPkRH';
   const BLACKLIST = ['probe','AUDIT_v11','TEST_DIAGNOSTIC'];
-  const VERSION = 'V55';
+  const VERSION = 'V56';
 
   // V51: flag to mark our own DOM mutations so observer can skip them
   let __spSelfMutating = 0;
@@ -1779,7 +1779,22 @@
       // Pull current-month snapshot from all 5 tables
       const mb = monthBounds();
       const curYM = mb.ym;
-      const [date_rows, sku_rows, city_rows, ads_rows, wh_rows, inv_rows, cn_rows] = await Promise.all([
+      // V56: pull legacy sales_blinkit for pre-Dcluttr (May-Jul '26) Secondary fallback
+      const fetchLegacyBlinkit = async () => {
+        let all = [];
+        let offset = 0;
+        for (let i = 0; i < 20; i++) {
+          const r = await fetch(SB_URL+'sales_blinkit?select=date,total_sales&date=lt.2026-08-01&order=date.asc&limit=1000&offset='+offset, {headers:hdrs});
+          const batch = await r.json();
+          if (!Array.isArray(batch) || batch.length === 0) break;
+          all = all.concat(batch);
+          if (batch.length < 1000) break;
+          offset += 1000;
+        }
+        return all;
+      };
+
+      const [date_rows, sku_rows, city_rows, ads_rows, wh_rows, inv_rows, cn_rows, legacy_sb_rows] = await Promise.all([
         fetch(SB_URL+'dcluttr_blinkit_date?select=*&order=date.desc&limit=400', {headers:hdrs}).then(r=>r.json()),
         fetch(SB_URL+'dcluttr_blinkit_sku?select=*&month=eq.'+curYM+'&order=sales_mrp.desc&limit=50', {headers:hdrs}).then(r=>r.json()),
         fetch(SB_URL+'dcluttr_blinkit_city?select=*&month=eq.'+curYM+'&order=sales_mrp.desc&limit=30', {headers:hdrs}).then(r=>r.json()),
@@ -1787,7 +1802,9 @@
         fetch(SB_URL+'dcluttr_blinkit_warehouse?select=*&order=snapshot_date.desc&limit=1', {headers:hdrs}).then(r=>r.json()),
         // V50: Primary (Zoho invoices to Blinkit)
         fetch(SB_URL+'zoho_invoices?select=date,total&customer_name=eq.BLINK COMMERCE PRIVATE LIMITED (MH)&limit=1000', {headers:hdrs}).then(r=>r.json()).catch(()=>[]),
-        fetch(SB_URL+'zoho_credit_notes?select=date,total&customer_name=eq.BLINK COMMERCE PRIVATE LIMITED (MH)&limit=200', {headers:hdrs}).then(r=>r.json()).catch(()=>[])
+        fetch(SB_URL+'zoho_credit_notes?select=date,total&customer_name=eq.BLINK COMMERCE PRIVATE LIMITED (MH)&limit=200', {headers:hdrs}).then(r=>r.json()).catch(()=>[]),
+        // V56: legacy sales_blinkit for pre-Aug Secondary fallback
+        fetchLegacyBlinkit().catch(()=>[])
       ]);
 
       // If SKU/city month=current returned empty (early in the month before daily sku refresh), fall back to last month
@@ -1973,8 +1990,28 @@
         if (!ym) return;
         primMonthly[ym] = (primMonthly[ym]||0) - Number(c.total||0);
       });
+      // V56: bucket legacy sales_blinkit (May-Jul '26) for Secondary fallback
+      const legacySecMonthly = {};
+      (Array.isArray(legacy_sb_rows) ? legacy_sb_rows : []).forEach(row => {
+        const ym = String(row.date||'').slice(0,7);
+        if (!ym) return;
+        legacySecMonthly[ym] = (legacySecMonthly[ym]||0) + Number(row.total_sales||0);
+      });
+      // Helper: Secondary value for a month = Dcluttr if available, else legacy sales_blinkit
+      const secValue = ym => {
+        const d = (monthAgg[ym]||{sales:0}).sales;
+        if (d > 0) return d;
+        return legacySecMonthly[ym] || 0;
+      };
+      // Also note which source each uses (for legend hint on bars)
+      const secSource = ym => {
+        if ((monthAgg[ym]||{sales:0}).sales > 0) return 'dcluttr';
+        if ((legacySecMonthly[ym]||0) > 0) return 'legacy';
+        return null;
+      };
+
       // All months ascending (chronological left-to-right)
-      const allMonthsAsc = Array.from(new Set([...Object.keys(primMonthly), ...Object.keys(monthAgg)])).sort();
+      const allMonthsAsc = Array.from(new Set([...Object.keys(primMonthly), ...Object.keys(monthAgg), ...Object.keys(legacySecMonthly)])).sort();
 
       // V55: two separate single-series bar charts, each with its own scale and big number labels on every bar.
       const buildChart = (title, legend, color, months, valueFn) => {
@@ -2033,27 +2070,28 @@
       );
       html += buildChart(
         '🟩 Secondary · Blinkit → customer',
-        'Dcluttr MRP sales — customer orders at retail (Aug 2026 onwards)',
+        'Aug \'26 → now: Dcluttr (delivered-track). May-Jul \'26: legacy sales_blinkit (gross orders)',
         '#16a34a',
         allMonthsAsc,
-        ym => (monthAgg[ym]||{sales:0}).sales
+        ym => secValue(ym)
       );
       html += '</div>';
 
       // Sell-through summary strip below charts (for months where both exist)
-      const bothMonths = allMonthsAsc.filter(ym => (primMonthly[ym]||0) > 0 && ((monthAgg[ym]||{sales:0}).sales) > 0);
+      const bothMonths = allMonthsAsc.filter(ym => (primMonthly[ym]||0) > 0 && secValue(ym) > 0);
       if (bothMonths.length > 0) {
         html += '<div style="margin-top:12px; background:#fff; border:1px solid #e5e7eb; border-radius:6px; padding:10px 12px;">';
         html += '<div style="font-size:11px; color:#6b7280; text-transform:uppercase; letter-spacing:0.05em; margin-bottom:6px;">Sell-through (where both exist)</div>';
         html += '<div style="display:flex; flex-wrap:wrap; gap:16px; font-size:12px;">';
         bothMonths.forEach(ym => {
           const prim = primMonthly[ym];
-          const sec = (monthAgg[ym]||{sales:0}).sales;
+          const sec = secValue(ym);
           const st = sec/prim*100;
           const stColor = st >= 90 ? '#16a34a' : st >= 70 ? '#111827' : st >= 40 ? '#d97706' : '#dc2626';
+          const srcTag = secSource(ym) === 'legacy' ? ' <span style="color:#9ca3af; font-size:10px;">(legacy)</span>' : '';
           html += '<div><span style="color:#6b7280; font-size:11px;">'+sanit(monthLabelFull(ym))+'</span> '
             + '<span style="font-weight:700; color:'+stColor+'; margin-left:4px;">'+st.toFixed(0)+'%</span> '
-            + '<span style="color:#9ca3af; font-size:11px;">('+fmtInr(sec)+' of '+fmtInr(prim)+')</span></div>';
+            + '<span style="color:#9ca3af; font-size:11px;">('+fmtInr(sec)+' of '+fmtInr(prim)+')</span>'+srcTag+'</div>';
         });
         html += '</div></div>';
       }
@@ -2184,6 +2222,7 @@
       panel.style.cssText = 'margin:0 0 16px 0; padding:0; border:1px solid #d1d5db; border-radius:8px; background:#fafafa; overflow:hidden;';
 
       // V52: short-circuit via data signature (raw-vs-normalized HTML compare was always failing)
+      // V56: include legacy Secondary in sig
       const sig = JSON.stringify({
         latest: latestRefresh,
         curS: Math.round(cur.sales), curU: cur.units, curDays: cur.days, curOsa: avgOsaCur,
@@ -2192,7 +2231,8 @@
         cities: (Array.isArray(effectiveCityRows)?effectiveCityRows:[]).map(c=>({c:c.city, s:Math.round(Number(c.sales_mrp||0))})),
         ads: (Array.isArray(ads_rows)?ads_rows:[]).map(a=>({m:a.month, sp:Math.round(Number(a.ad_spend||0)), r:Math.round(Number(a.roi||0)*100)/100})),
         wh: warehouse ? {ss:warehouse.total_sellable_qty, d7:warehouse.sales_last_7d} : null,
-        prim: Object.entries(primMonthly).map(([ym,v])=>({ym,v:Math.round(v)}))
+        prim: Object.entries(primMonthly).map(([ym,v])=>({ym,v:Math.round(v)})),
+        legSec: Object.entries(legacySecMonthly).map(([ym,v])=>({ym,v:Math.round(v)}))
       });
       const existing = document.getElementById('sp-dcluttr-live-panel');
       if (existing && existing.dataset.sp52Sig === sig) {
