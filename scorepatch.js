@@ -1,9 +1,9 @@
-/* scorepatch V49 - V48 + full Blinkit page rebuild: hide stale sections, add daily sales/OSA charts + monthly rollup */
+/* scorepatch V50 - V49 + historical Primary vs Secondary table on Blinkit + Blinkit Live mini-panel on homepage */
 (function(){
   const SB_URL = 'https://cikyevecsuamzndxfpir.supabase.co/rest/v1/';
   const SB_KEY = 'sb_publishable_GOTgzhOGd5ZEhwRFqJhDOQ_LEAmPkRH';
   const BLACKLIST = ['probe','AUDIT_v11','TEST_DIAGNOSTIC'];
-  const VERSION = 'V49';
+  const VERSION = 'V50';
   console.log('scorepatch '+VERSION+' loaded');
 
   function istDate(d){ d=d||new Date(); return new Date(d.getTime()+5.5*3600*1000).toISOString().slice(0,10); }
@@ -1601,9 +1601,107 @@
     await fetchBlinkitReconciled();
     await patchBlinkitSalesReconcile();
     await renderDcluttrLivePanel();
+    await renderDcluttrHomepageTile();
     __installBlinkitReconcileObservers();
     __installSyncBtnSafetyNet();
     await patchScorecard();
+  }
+
+  // V50: Compact Blinkit Live tile on homepage with health signals
+  async function renderDcluttrHomepageTile() {
+    try {
+      const home = document.getElementById('page-home');
+      if (!home) return;
+      const hdrs = {apikey: SB_KEY, Authorization: 'Bearer '+SB_KEY};
+      const mb = monthBounds();
+      const pmb = prevMonthBounds(mb);
+      const prevYM = pmb.y + '-' + String(pmb.m).padStart(2,'0');
+
+      const [date_rows, sku_rows, ads_rows, wh_rows] = await Promise.all([
+        fetch(SB_URL+'dcluttr_blinkit_date?select=date,sales_mrp,qty_sold,wt_osa_pct&order=date.desc&limit=90', {headers:hdrs}).then(r=>r.json()),
+        fetch(SB_URL+'dcluttr_blinkit_sku?select=sales_mrp,avg_osa_pct,open_po_qty,product_name&month=eq.'+prevYM+'&order=sales_mrp.desc&limit=10', {headers:hdrs}).then(r=>r.json()),
+        fetch(SB_URL+'dcluttr_blinkit_ads?select=*&order=month.desc&limit=2', {headers:hdrs}).then(r=>r.json()),
+        fetch(SB_URL+'dcluttr_blinkit_warehouse?select=*&order=snapshot_date.desc&limit=1', {headers:hdrs}).then(r=>r.json())
+      ]);
+
+      // Compute signals
+      const buckets = {};
+      (Array.isArray(date_rows)?date_rows:[]).forEach(r => {
+        const ym = String(r.date).slice(0,7);
+        if (!buckets[ym]) buckets[ym] = {sales:0, units:0, osa_s:0, osa_d:0};
+        buckets[ym].sales += Number(r.sales_mrp||0);
+        buckets[ym].units += Number(r.qty_sold||0);
+        if (Number(r.wt_osa_pct||0) > 0) { buckets[ym].osa_s += Number(r.wt_osa_pct); buckets[ym].osa_d += 1; }
+      });
+      const cur = buckets[mb.ym] || {sales:0, units:0, osa_s:0, osa_d:0};
+      const prev = buckets[prevYM] || {sales:0, units:0, osa_s:0, osa_d:0};
+      const curOsa = cur.osa_d > 0 ? (cur.osa_s/cur.osa_d) : null;
+      const topSkus = Array.isArray(sku_rows) ? sku_rows : [];
+      const osaAlerts = topSkus.filter(s => Number(s.avg_osa_pct||0) < 20 && Number(s.sales_mrp||0) > 10000).length;
+      const noPoAlerts = topSkus.filter(s => Number(s.open_po_qty||0) === 0 && Number(s.avg_osa_pct||0) < 30 && Number(s.sales_mrp||0) > 5000).length;
+      const lastAd = (Array.isArray(ads_rows) && ads_rows[0]) ? ads_rows[0] : null;
+      const prevAd = (Array.isArray(ads_rows) && ads_rows[1]) ? ads_rows[1] : null;
+      const warehouse = Array.isArray(wh_rows) && wh_rows[0] ? wh_rows[0] : null;
+      const doi = (warehouse && warehouse.sales_last_30d > 0) ? Math.round(warehouse.total_sellable_qty / (warehouse.sales_last_30d/30)) : null;
+
+      const fmtInr = v => v >= 100000 ? '₹'+(v/100000).toFixed(1)+'L' : (v >= 1000 ? '₹'+(v/1000).toFixed(0)+'K' : '₹'+Math.round(v));
+
+      // Build compact tile
+      const tile = document.createElement('section');
+      tile.id = 'sp-dcluttr-home-tile';
+      tile.style.cssText = 'margin:12px 0; border:1px solid #d1d5db; border-radius:6px; background:#fff; overflow:hidden; font-size:12px;';
+
+      const istNow = new Date(Date.now()+5.5*3600*1000);
+      const day = istNow.getUTCDate();
+      const monthRunRate = cur.sales > 0 ? Math.round(cur.sales / day * 30) : 0;
+      const momArrow = (monthRunRate > 0 && prev.sales > 0) ? (monthRunRate >= prev.sales ? '▲' : '▼') : '';
+      const momColor = (monthRunRate > 0 && prev.sales > 0) ? (monthRunRate >= prev.sales ? '#16a34a' : '#dc2626') : '#6b7280';
+      const momPct = (monthRunRate > 0 && prev.sales > 0) ? Math.round((monthRunRate - prev.sales) / prev.sales * 100) : 0;
+
+      let html = '';
+      html += '<div style="padding:8px 12px; background:#1f2937; color:#f9fafb; display:flex; justify-content:space-between; align-items:center;">';
+      html += '<span style="font-weight:600;">⚡ Blinkit Live — from Dcluttr</span>';
+      html += '<span style="font-size:11px; opacity:0.75;">brand 1833 · last: '+(date_rows[0]?.date||'—')+'</span>';
+      html += '</div>';
+
+      html += '<div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:1px; background:#e5e7eb;">';
+      const kpiMini = (label, val, sub, color) => `<div style="background:#fff; padding:8px 10px;"><div style="font-size:10px; color:#6b7280; text-transform:uppercase; letter-spacing:0.05em;">${label}</div><div style="font-size:14px; font-weight:700; color:${color||'#111827'}; margin-top:2px;">${val}</div>${sub?'<div style="font-size:10px; color:#6b7280; margin-top:1px;">'+sub+'</div>':''}</div>`;
+      html += kpiMini('MTD', fmtInr(cur.sales), day+' days · '+cur.units+'u');
+      html += kpiMini('Run-rate vs prev', momArrow+' '+(momPct>=0?'+':'')+momPct+'%', fmtInr(monthRunRate)+' / mo', momColor);
+      html += kpiMini('Avg OSA %', curOsa !== null ? curOsa.toFixed(1)+'%' : '—', 'weighted');
+      if (warehouse) html += kpiMini('DOI', doi ? doi+'d' : '—', (warehouse.total_sellable_qty||0)+'u stock');
+      html += kpiMini('OSA alerts', osaAlerts > 0 ? '🔴 '+osaAlerts : '✓ 0', '<20% on top SKUs', osaAlerts > 0 ? '#dc2626' : '#16a34a');
+      html += kpiMini('No-PO alerts', noPoAlerts > 0 ? '⚠ '+noPoAlerts : '✓ 0', 'needs reorder', noPoAlerts > 0 ? '#d97706' : '#16a34a');
+      if (lastAd) {
+        const roas = Number(lastAd.roi||0);
+        const roasColor = roas < 1.5 && roas > 0 ? '#dc2626' : roas < 2.5 && roas > 0 ? '#d97706' : roas >= 2.5 ? '#16a34a' : '#6b7280';
+        html += kpiMini('Last-month ROAS', roas > 0 ? roas.toFixed(2) : '—', 'spend '+fmtInr(Number(lastAd.ad_spend||0)), roasColor);
+      }
+      html += '</div>';
+
+      tile.innerHTML = html;
+
+      // Insert after the first .card or .sales-by-channel container, else at top of home
+      const existing = document.getElementById('sp-dcluttr-home-tile');
+      if (existing) { existing.replaceWith(tile); return; }
+      // Best insertion: right after the KPI row or sales-by-channel section
+      const anchor = Array.from(home.querySelectorAll('table')).find(t => {
+        const hdrs = Array.from(t.querySelectorAll('thead th, thead td')).map(h=>h.textContent.trim());
+        return hdrs.includes('Channel') && hdrs.includes('This month (MTD)');
+      });
+      if (anchor) {
+        // Insert after the container wrapping the Sales-by-Channel table
+        let container = anchor.closest('.card, section, div');
+        // Walk up until container is a direct child of page-home
+        while (container && container.parentElement !== home) container = container.parentElement;
+        if (container) container.insertAdjacentElement('afterend', tile);
+        else home.insertBefore(tile, home.firstChild);
+      } else {
+        home.insertBefore(tile, home.firstChild);
+      }
+
+      console.log('[sp'+VERSION+'] Blinkit homepage tile rendered');
+    } catch(e) { console.error('[sp'+VERSION+'] renderDcluttrHomepageTile err', e); }
   }
 
   // V49: Full Blinkit page rebuild — hide stale sections, make Dcluttr panel the entire page content.
@@ -1645,12 +1743,15 @@
       // Pull current-month snapshot from all 5 tables
       const mb = monthBounds();
       const curYM = mb.ym;
-      const [date_rows, sku_rows, city_rows, ads_rows, wh_rows] = await Promise.all([
+      const [date_rows, sku_rows, city_rows, ads_rows, wh_rows, inv_rows, cn_rows] = await Promise.all([
         fetch(SB_URL+'dcluttr_blinkit_date?select=*&order=date.desc&limit=400', {headers:hdrs}).then(r=>r.json()),
         fetch(SB_URL+'dcluttr_blinkit_sku?select=*&month=eq.'+curYM+'&order=sales_mrp.desc&limit=50', {headers:hdrs}).then(r=>r.json()),
         fetch(SB_URL+'dcluttr_blinkit_city?select=*&month=eq.'+curYM+'&order=sales_mrp.desc&limit=30', {headers:hdrs}).then(r=>r.json()),
         fetch(SB_URL+'dcluttr_blinkit_ads?select=*&order=month.desc&limit=12', {headers:hdrs}).then(r=>r.json()),
-        fetch(SB_URL+'dcluttr_blinkit_warehouse?select=*&order=snapshot_date.desc&limit=1', {headers:hdrs}).then(r=>r.json())
+        fetch(SB_URL+'dcluttr_blinkit_warehouse?select=*&order=snapshot_date.desc&limit=1', {headers:hdrs}).then(r=>r.json()),
+        // V50: Primary (Zoho invoices to Blinkit)
+        fetch(SB_URL+'zoho_invoices?select=date,total&customer_name=eq.BLINK COMMERCE PRIVATE LIMITED (MH)&limit=1000', {headers:hdrs}).then(r=>r.json()).catch(()=>[]),
+        fetch(SB_URL+'zoho_credit_notes?select=date,total&customer_name=eq.BLINK COMMERCE PRIVATE LIMITED (MH)&limit=200', {headers:hdrs}).then(r=>r.json()).catch(()=>[])
       ]);
 
       // If SKU/city month=current returned empty (early in the month before daily sku refresh), fall back to last month
@@ -1820,6 +1921,43 @@
         html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right; color:'+roasColor+'; font-weight:600;">'+(roas>0?roas.toFixed(2):'—')+'</td>';
         html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right;">'+(tacos>0?tacos.toFixed(1)+'%':'—')+'</td>';
         html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right;">'+(aov>0?fmtInr(aov):'—')+'</td>';
+        html += '</tr>';
+      });
+      html += '</tbody></table></div>';
+
+      // V50: Historical Primary vs Secondary
+      const primMonthly = {};
+      (Array.isArray(inv_rows) ? inv_rows : []).forEach(i => {
+        const ym = String(i.date||'').slice(0,7);
+        if (!ym) return;
+        primMonthly[ym] = (primMonthly[ym]||0) + Number(i.total||0);
+      });
+      (Array.isArray(cn_rows) ? cn_rows : []).forEach(c => {
+        const ym = String(c.date||'').slice(0,7);
+        if (!ym) return;
+        primMonthly[ym] = (primMonthly[ym]||0) - Number(c.total||0);
+      });
+      // All months we have EITHER a primary or secondary datapoint for, descending
+      const allMonths = Array.from(new Set([...Object.keys(primMonthly), ...Object.keys(monthAgg)])).sort().reverse();
+      html += '<div style="padding:0 16px 16px 16px; background:#fafafa;">';
+      html += '<div style="font-weight:600; font-size:13px; margin-bottom:8px; color:#374151;">Primary vs Secondary — historical</div>';
+      html += '<div style="font-size:11px; color:#6b7280; margin-bottom:6px;">Primary = Curio → Blinkit warehouse (Zoho invoices net of credit notes to BLINK COMMERCE). Secondary = Blinkit → customer (Dcluttr MRP). Sell-through = Secondary ÷ Primary (same month).</div>';
+      html += '<table style="width:100%; border-collapse:collapse; font-size:12px; background:#fff; border:1px solid #e5e7eb;">';
+      html += '<thead style="background:#f3f4f6;"><tr>';
+      ['Month','Primary (net)','Secondary (MRP)','Sell-through','Gap'].forEach(h => html += '<th style="padding:6px 8px; text-align:left; border-bottom:1px solid #e5e7eb; font-weight:600;">'+h+'</th>');
+      html += '</tr></thead><tbody>';
+      allMonths.forEach(ym => {
+        const prim = primMonthly[ym] || 0;
+        const sec = (monthAgg[ym]||{sales:0}).sales;
+        const sellThru = (prim > 0 && sec > 0) ? (sec/prim*100) : null;
+        const sellThruColor = sellThru === null ? '#6b7280' : sellThru >= 90 ? '#16a34a' : sellThru >= 70 ? '#111827' : sellThru >= 40 ? '#d97706' : '#dc2626';
+        const gap = prim - sec;
+        html += '<tr>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; font-weight:600;">'+sanit(monthLabelFull(ym))+'</td>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right;">'+(prim>0?fmtInr(prim):prim<0?'<span style="color:#dc2626">-'+fmtInr(-prim)+'</span>':'—')+'</td>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right;">'+(sec>0?fmtInr(sec):'—')+'</td>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right; color:'+sellThruColor+'; font-weight:'+(sellThru===null?'400':'600')+';">'+(sellThru!==null?sellThru.toFixed(0)+'%':'—')+'</td>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right; color:'+(gap>0?'#6b7280':'#16a34a')+';">'+(prim>0&&sec>0?(gap>=0?'+':'')+fmtInr(gap):'—')+'</td>';
         html += '</tr>';
       });
       html += '</tbody></table></div>';
