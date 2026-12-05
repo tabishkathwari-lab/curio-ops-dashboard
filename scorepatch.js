@@ -1,9 +1,9 @@
-/* scorepatch V52 - V51 extended: wrap full reconcile cycle in self-mutating flag + 1000ms min interval between reconciles */
+/* scorepatch V53 - V52 + data-signature short-circuit (was comparing raw vs browser-normalized HTML, always false) */
 (function(){
   const SB_URL = 'https://cikyevecsuamzndxfpir.supabase.co/rest/v1/';
   const SB_KEY = 'sb_publishable_GOTgzhOGd5ZEhwRFqJhDOQ_LEAmPkRH';
   const BLACKLIST = ['probe','AUDIT_v11','TEST_DIAGNOSTIC'];
-  const VERSION = 'V52';
+  const VERSION = 'V53';
 
   // V51: flag to mark our own DOM mutations so observer can skip them
   let __spSelfMutating = 0;
@@ -1698,13 +1698,19 @@
       }
       html += '</div>';
 
-      tile.innerHTML = html;
-
-      // V51: content-hash short-circuit
+      // V52: data signature short-circuit
+      const sig = JSON.stringify({
+        mtd: Math.round(cur.sales), units: cur.units, osa: curOsa ? Math.round(curOsa*10)/10 : null,
+        doi: doi, wh: warehouse?.total_sellable_qty || null,
+        osaAlerts, noPoAlerts,
+        roas: lastAd ? Math.round(Number(lastAd.roi||0)*100)/100 : null
+      });
       const existingTile = document.getElementById('sp-dcluttr-home-tile');
-      if (existingTile && existingTile.innerHTML === html) {
-        return; // no change, no DOM mutation
+      if (existingTile && existingTile.dataset.sp52Sig === sig) {
+        return;
       }
+      tile.dataset.sp52Sig = sig;
+      tile.innerHTML = html;
 
       __spSelfMutating++;
       try {
@@ -2116,11 +2122,22 @@
       // V49: expand panel to be full-page content (no border/margin issues)
       panel.style.cssText = 'margin:0 0 16px 0; padding:0; border:1px solid #d1d5db; border-radius:8px; background:#fafafa; overflow:hidden;';
 
-      // V51: content-hash short-circuit — if existing panel's HTML matches new HTML, skip DOM touch entirely
+      // V52: short-circuit via data signature (raw-vs-normalized HTML compare was always failing)
+      const sig = JSON.stringify({
+        latest: latestRefresh,
+        curS: Math.round(cur.sales), curU: cur.units, curDays: cur.days, curOsa: avgOsaCur,
+        prevS: Math.round(prev.sales), prevU: prev.units,
+        skus: topSkus.map(s=>({n:s.blinkit_item_id, s:Math.round(Number(s.sales_mrp||0)), o:Math.round(Number(s.avg_osa_pct||0)*10)/10, po:s.open_po_qty})),
+        cities: (Array.isArray(effectiveCityRows)?effectiveCityRows:[]).map(c=>({c:c.city, s:Math.round(Number(c.sales_mrp||0))})),
+        ads: (Array.isArray(ads_rows)?ads_rows:[]).map(a=>({m:a.month, sp:Math.round(Number(a.ad_spend||0)), r:Math.round(Number(a.roi||0)*100)/100})),
+        wh: warehouse ? {ss:warehouse.total_sellable_qty, d7:warehouse.sales_last_7d} : null,
+        prim: Object.entries(primMonthly).map(([ym,v])=>({ym,v:Math.round(v)}))
+      });
       const existing = document.getElementById('sp-dcluttr-live-panel');
-      if (existing && existing.innerHTML === html) {
+      if (existing && existing.dataset.sp52Sig === sig) {
         return; // no change → no DOM mutation → no observer feedback
       }
+      panel.dataset.sp52Sig = sig;
 
       panel.innerHTML = html;
 
