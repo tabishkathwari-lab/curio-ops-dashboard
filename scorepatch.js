@@ -1,9 +1,9 @@
-/* scorepatch V51 - V50 + fix Blinkit page flicker (break observer-render feedback loop via self-mutation flag + content-hash skip) */
+/* scorepatch V52 - V51 extended: wrap full reconcile cycle in self-mutating flag + 1000ms min interval between reconciles */
 (function(){
   const SB_URL = 'https://cikyevecsuamzndxfpir.supabase.co/rest/v1/';
   const SB_KEY = 'sb_publishable_GOTgzhOGd5ZEhwRFqJhDOQ_LEAmPkRH';
   const BLACKLIST = ['probe','AUDIT_v11','TEST_DIAGNOSTIC'];
-  const VERSION = 'V51';
+  const VERSION = 'V52';
 
   // V51: flag to mark our own DOM mutations so observer can skip them
   let __spSelfMutating = 0;
@@ -1486,21 +1486,32 @@
 
   // V41: persistent observer that re-runs blinkit reconcile when SPA re-renders page-blinkit/home/monthly
   // V48: same observer also re-injects the Dcluttr Live panel when page-blinkit gets rebuilt by the SPA
+  // V51: wrap entire reconcile cycle in __spSelfMutating + add min-interval guard to prevent rapid fire
   let __blinkitReconcilePending = false;
+  let __lastReconcileAt = 0;
   function __scheduleBlinkitReconcile(){
     if (__blinkitReconcilePending) return;
+    // V51: enforce 1000ms minimum between reconciles regardless of what fires them
+    const sinceLast = Date.now() - __lastReconcileAt;
+    const delay = Math.max(300, 1000 - sinceLast);
     __blinkitReconcilePending = true;
     setTimeout(async () => {
       __blinkitReconcilePending = false;
-      try { await patchBlinkitSalesReconcile(); } catch(e){}
-      // V48: also re-render Dcluttr panel if it's missing from page-blinkit
+      __lastReconcileAt = Date.now();
+      __spSelfMutating++;
       try {
-        const bk = document.getElementById('page-blinkit');
-        if (bk && !document.getElementById('sp-dcluttr-live-panel')) {
-          await renderDcluttrLivePanel();
-        }
-      } catch(e){}
-    }, 300);
+        try { await patchBlinkitSalesReconcile(); } catch(e){}
+        try {
+          const bk = document.getElementById('page-blinkit');
+          if (bk && !document.getElementById('sp-dcluttr-live-panel')) {
+            await renderDcluttrLivePanel();
+          }
+        } catch(e){}
+      } finally {
+        // Let mutations settle before clearing flag
+        setTimeout(() => { __spSelfMutating = Math.max(0, __spSelfMutating - 1); }, 500);
+      }
+    }, delay);
   }
   function __installBlinkitReconcileObservers(){
     ['page-blinkit','page-home','page-monthly'].forEach(pid => {
