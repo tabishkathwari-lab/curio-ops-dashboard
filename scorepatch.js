@@ -1,9 +1,12 @@
-/* scorepatch V50 - V49 + historical Primary vs Secondary table on Blinkit + Blinkit Live mini-panel on homepage */
+/* scorepatch V51 - V50 + fix Blinkit page flicker (break observer-render feedback loop via self-mutation flag + content-hash skip) */
 (function(){
   const SB_URL = 'https://cikyevecsuamzndxfpir.supabase.co/rest/v1/';
   const SB_KEY = 'sb_publishable_GOTgzhOGd5ZEhwRFqJhDOQ_LEAmPkRH';
   const BLACKLIST = ['probe','AUDIT_v11','TEST_DIAGNOSTIC'];
-  const VERSION = 'V50';
+  const VERSION = 'V51';
+
+  // V51: flag to mark our own DOM mutations so observer can skip them
+  let __spSelfMutating = 0;
   console.log('scorepatch '+VERSION+' loaded');
 
   function istDate(d){ d=d||new Date(); return new Date(d.getTime()+5.5*3600*1000).toISOString().slice(0,10); }
@@ -1505,10 +1508,15 @@
       if (!el || el.dataset.sp41Obs) return;
       el.dataset.sp41Obs = '1';
       new MutationObserver(muts => {
+        // V51: skip observer trigger when it's our OWN DOM write (prevents render→observer→render loop)
+        if (__spSelfMutating > 0) return;
         // V48: trigger on ANY childList mutation in page-blinkit (so panel gets re-injected after SPA rebuild)
         // OR when stale reconcile values appear anywhere
         for (const m of muts) {
           if (m.type === 'characterData' || m.addedNodes.length > 0 || m.removedNodes.length > 0) {
+            // V51: skip mutations that are only inside our own panel subtree
+            const target = m.target;
+            if (target && target.closest && target.closest('#sp-dcluttr-live-panel, #sp-dcluttr-home-tile')) continue;
             // Trigger on any structural change to page-blinkit (ensures panel re-injection)
             if (pid === 'page-blinkit') {
               __scheduleBlinkitReconcile();
@@ -1681,23 +1689,30 @@
 
       tile.innerHTML = html;
 
-      // Insert after the first .card or .sales-by-channel container, else at top of home
-      const existing = document.getElementById('sp-dcluttr-home-tile');
-      if (existing) { existing.replaceWith(tile); return; }
-      // Best insertion: right after the KPI row or sales-by-channel section
-      const anchor = Array.from(home.querySelectorAll('table')).find(t => {
-        const hdrs = Array.from(t.querySelectorAll('thead th, thead td')).map(h=>h.textContent.trim());
-        return hdrs.includes('Channel') && hdrs.includes('This month (MTD)');
-      });
-      if (anchor) {
-        // Insert after the container wrapping the Sales-by-Channel table
-        let container = anchor.closest('.card, section, div');
-        // Walk up until container is a direct child of page-home
-        while (container && container.parentElement !== home) container = container.parentElement;
-        if (container) container.insertAdjacentElement('afterend', tile);
-        else home.insertBefore(tile, home.firstChild);
-      } else {
-        home.insertBefore(tile, home.firstChild);
+      // V51: content-hash short-circuit
+      const existingTile = document.getElementById('sp-dcluttr-home-tile');
+      if (existingTile && existingTile.innerHTML === html) {
+        return; // no change, no DOM mutation
+      }
+
+      __spSelfMutating++;
+      try {
+        if (existingTile) { existingTile.replaceWith(tile); return; }
+        // Best insertion: right after the KPI row or sales-by-channel section
+        const anchor = Array.from(home.querySelectorAll('table')).find(t => {
+          const hdrs = Array.from(t.querySelectorAll('thead th, thead td')).map(h=>h.textContent.trim());
+          return hdrs.includes('Channel') && hdrs.includes('This month (MTD)');
+        });
+        if (anchor) {
+          let container = anchor.closest('.card, section, div');
+          while (container && container.parentElement !== home) container = container.parentElement;
+          if (container) container.insertAdjacentElement('afterend', tile);
+          else home.insertBefore(tile, home.firstChild);
+        } else {
+          home.insertBefore(tile, home.firstChild);
+        }
+      } finally {
+        setTimeout(() => { __spSelfMutating = Math.max(0, __spSelfMutating - 1); }, 100);
       }
 
       console.log('[sp'+VERSION+'] Blinkit homepage tile rendered');
@@ -1718,17 +1733,21 @@
       // Keep sync buttons container
       (el) => el.querySelector && el.querySelector('#btnZohoRefresh, [id*="SyncBtn"], [id*="syncBtn"]'),
     ];
-    Array.from(pg.children).forEach(child => {
-      const keep = KEEP_PATTERNS.some(fn => { try { return fn(child); } catch(e) { return false; } });
-      if (!keep && child.dataset.sp49Hidden !== '1') {
-        child.dataset.sp49Hidden = '1';
-        child.style.display = 'none';
-      } else if (keep && child.dataset.sp49Hidden === '1') {
-        // Shouldn't happen, but safe
-        delete child.dataset.sp49Hidden;
-        child.style.display = '';
-      }
-    });
+    __spSelfMutating++;
+    try {
+      Array.from(pg.children).forEach(child => {
+        const keep = KEEP_PATTERNS.some(fn => { try { return fn(child); } catch(e) { return false; } });
+        if (!keep && child.dataset.sp49Hidden !== '1') {
+          child.dataset.sp49Hidden = '1';
+          child.style.display = 'none';
+        } else if (keep && child.dataset.sp49Hidden === '1') {
+          delete child.dataset.sp49Hidden;
+          child.style.display = '';
+        }
+      });
+    } finally {
+      setTimeout(() => { __spSelfMutating = Math.max(0, __spSelfMutating - 1); }, 100);
+    }
   }
 
   // V47: Build a new "Live from Dcluttr" panel at the top of page-blinkit so every seeded signal is visible.
@@ -2086,12 +2105,23 @@
       // V49: expand panel to be full-page content (no border/margin issues)
       panel.style.cssText = 'margin:0 0 16px 0; padding:0; border:1px solid #d1d5db; border-radius:8px; background:#fafafa; overflow:hidden;';
 
+      // V51: content-hash short-circuit — if existing panel's HTML matches new HTML, skip DOM touch entirely
+      const existing = document.getElementById('sp-dcluttr-live-panel');
+      if (existing && existing.innerHTML === html) {
+        return; // no change → no DOM mutation → no observer feedback
+      }
+
       panel.innerHTML = html;
 
-      // Insert at top of page-blinkit (replace if already inserted — idempotent)
-      const existing = document.getElementById('sp-dcluttr-live-panel');
-      if (existing) existing.replaceWith(panel);
-      else pg.insertBefore(panel, pg.firstChild);
+      // V51: mark self-mutation so observer skips our own writes
+      __spSelfMutating++;
+      try {
+        if (existing) existing.replaceWith(panel);
+        else pg.insertBefore(panel, pg.firstChild);
+      } finally {
+        // Let mutations settle, then clear the flag
+        setTimeout(() => { __spSelfMutating = Math.max(0, __spSelfMutating - 1); }, 100);
+      }
 
       console.log('[sp'+VERSION+'] Dcluttr Live panel rendered: '+topSkus.length+' SKUs, '+(effectiveCityRows?.length||0)+' cities, '+(ads_rows?.length||0)+' ad months, '+last60.length+' chart days');
     } catch(e) { console.error('[sp'+VERSION+'] renderDcluttrLivePanel err', e); }
