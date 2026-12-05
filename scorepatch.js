@@ -1,9 +1,9 @@
-/* scorepatch V48 - V47 + self-healing Dcluttr panel (re-inject when SPA rebuilds page-blinkit) */
+/* scorepatch V49 - V48 + full Blinkit page rebuild: hide stale sections, add daily sales/OSA charts + monthly rollup */
 (function(){
   const SB_URL = 'https://cikyevecsuamzndxfpir.supabase.co/rest/v1/';
   const SB_KEY = 'sb_publishable_GOTgzhOGd5ZEhwRFqJhDOQ_LEAmPkRH';
   const BLACKLIST = ['probe','AUDIT_v11','TEST_DIAGNOSTIC'];
-  const VERSION = 'V48';
+  const VERSION = 'V49';
   console.log('scorepatch '+VERSION+' loaded');
 
   function istDate(d){ d=d||new Date(); return new Date(d.getTime()+5.5*3600*1000).toISOString().slice(0,10); }
@@ -1606,11 +1606,40 @@
     await patchScorecard();
   }
 
+  // V49: Full Blinkit page rebuild — hide stale sections, make Dcluttr panel the entire page content.
+  // Keeps: page-head (title), blkPvsSStrip (Primary vs Secondary comparison), sync buttons.
+  // Hides: everything else (old monthly breakdown tables, coverage snapshots, stale SKU table, outdated charts).
+  function hideStaleBlinkitSections() {
+    const pg = document.getElementById('page-blinkit');
+    if (!pg) return;
+    // IDs/classes/text-patterns to keep visible
+    const KEEP_PATTERNS = [
+      (el) => el.id === 'sp-dcluttr-live-panel',
+      (el) => el.classList && el.classList.contains('page-head'),
+      (el) => el.id === 'blkPvsSStrip',
+      // Keep sync buttons container
+      (el) => el.querySelector && el.querySelector('#btnZohoRefresh, [id*="SyncBtn"], [id*="syncBtn"]'),
+    ];
+    Array.from(pg.children).forEach(child => {
+      const keep = KEEP_PATTERNS.some(fn => { try { return fn(child); } catch(e) { return false; } });
+      if (!keep && child.dataset.sp49Hidden !== '1') {
+        child.dataset.sp49Hidden = '1';
+        child.style.display = 'none';
+      } else if (keep && child.dataset.sp49Hidden === '1') {
+        // Shouldn't happen, but safe
+        delete child.dataset.sp49Hidden;
+        child.style.display = '';
+      }
+    });
+  }
+
   // V47: Build a new "Live from Dcluttr" panel at the top of page-blinkit so every seeded signal is visible.
   async function renderDcluttrLivePanel() {
     try {
       const pg = document.getElementById('page-blinkit');
       if (!pg) return;
+      // V49: hide stale sections first (idempotent)
+      hideStaleBlinkitSections();
       const hdrs = {apikey: SB_KEY, Authorization: 'Bearer '+SB_KEY};
 
       // Pull current-month snapshot from all 5 tables
@@ -1706,6 +1735,95 @@
       html += kpi('No-PO alerts', noPoAlerts+'', 'needs reorder');
       html += '</div>';
 
+      // V49: inline SVG line charts for daily sales + OSA trend (last 60 days)
+      const chartDays = (Array.isArray(date_rows) ? date_rows : []).slice().sort((a,b) => String(a.date).localeCompare(String(b.date)));
+      const last60 = chartDays.slice(-60);
+      const svgLine = (values, labels, color, title, yFormat) => {
+        if (!values.length) return '<div style="padding:16px; color:#6b7280; font-size:12px;">No data</div>';
+        const W = 760, H = 180, PAD_L = 55, PAD_R = 10, PAD_T = 20, PAD_B = 28;
+        const maxV = Math.max(...values, 1);
+        const minV = 0;
+        const xStep = (W - PAD_L - PAD_R) / Math.max(values.length - 1, 1);
+        const yScale = v => H - PAD_B - ((v - minV) / (maxV - minV)) * (H - PAD_T - PAD_B);
+        const pts = values.map((v,i) => (PAD_L + i*xStep) + ',' + yScale(v)).join(' ');
+        const areaPts = (PAD_L) + ',' + (H-PAD_B) + ' ' + pts + ' ' + (PAD_L + (values.length-1)*xStep) + ',' + (H-PAD_B);
+        // Y axis gridlines + labels
+        let gridlines = '';
+        for (let i = 0; i <= 4; i++) {
+          const y = PAD_T + (H - PAD_T - PAD_B) * (i/4);
+          const val = maxV - (maxV - minV) * (i/4);
+          gridlines += '<line x1="'+PAD_L+'" y1="'+y+'" x2="'+(W-PAD_R)+'" y2="'+y+'" stroke="#e5e7eb" stroke-dasharray="2,3"/>';
+          gridlines += '<text x="'+(PAD_L-6)+'" y="'+(y+4)+'" text-anchor="end" font-size="10" fill="#6b7280">'+yFormat(val)+'</text>';
+        }
+        // X axis labels (every ~10 points)
+        let xLabels = '';
+        const labelEvery = Math.ceil(values.length / 6);
+        for (let i = 0; i < values.length; i += labelEvery) {
+          const x = PAD_L + i*xStep;
+          xLabels += '<text x="'+x+'" y="'+(H-10)+'" text-anchor="middle" font-size="10" fill="#6b7280">'+labels[i]+'</text>';
+        }
+        return '<svg viewBox="0 0 '+W+' '+H+'" style="width:100%; height:'+H+'px; background:#fff;" preserveAspectRatio="none">'
+          + '<polygon points="'+areaPts+'" fill="'+color+'" fill-opacity="0.12"/>'
+          + '<polyline points="'+pts+'" fill="none" stroke="'+color+'" stroke-width="2"/>'
+          + gridlines + xLabels + '</svg>';
+      };
+      const salesVals = last60.map(r => Number(r.sales_mrp||0));
+      const osaVals = last60.map(r => Number(r.wt_osa_pct||0));
+      const dateLabels = last60.map(r => {
+        const m = String(r.date).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (!m) return '';
+        const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+        return months[parseInt(m[2],10)-1]+' '+parseInt(m[3],10);
+      });
+      const fmtInr = v => v >= 100000 ? '₹'+(v/100000).toFixed(1)+'L' : (v >= 1000 ? '₹'+(v/1000).toFixed(0)+'K' : '₹'+Math.round(v));
+      const fmtPct = v => v.toFixed(0)+'%';
+
+      html += '<div style="display:grid; grid-template-columns:1fr 1fr; gap:16px; padding:16px; background:#fafafa;">';
+      html += '<div><div style="font-weight:600; font-size:13px; margin-bottom:8px; color:#374151;">Daily sales (last '+last60.length+' days)</div>'
+        + '<div style="background:#fff; border:1px solid #e5e7eb; border-radius:4px; padding:4px;">'
+        + svgLine(salesVals, dateLabels, '#2563eb', 'Daily sales', fmtInr)
+        + '</div></div>';
+      html += '<div><div style="font-weight:600; font-size:13px; margin-bottom:8px; color:#374151;">Weighted OSA % (last '+last60.length+' days)</div>'
+        + '<div style="background:#fff; border:1px solid #e5e7eb; border-radius:4px; padding:4px;">'
+        + svgLine(osaVals, dateLabels, '#16a34a', 'OSA %', fmtPct)
+        + '</div></div>';
+      html += '</div>';
+
+      // V49: monthly rollup table combining date + ads
+      const adsByMonth = {};
+      (Array.isArray(ads_rows)?ads_rows:[]).forEach(a => { adsByMonth[a.month] = a; });
+      const monthKeys = Object.keys(monthAgg).sort().reverse();
+      html += '<div style="padding:0 16px 16px 16px; background:#fafafa;">';
+      html += '<div style="font-weight:600; font-size:13px; margin-bottom:8px; color:#374151;">Monthly rollup — sales, ads, OSA</div>';
+      html += '<table style="width:100%; border-collapse:collapse; font-size:12px; background:#fff; border:1px solid #e5e7eb;">';
+      html += '<thead style="background:#f3f4f6;"><tr>';
+      ['Month','Sales (MRP)','Units','Avg OSA','Ad spend','Ad sales','ROAS','TACoS','AOV'].forEach(h => html += '<th style="padding:6px 8px; text-align:left; border-bottom:1px solid #e5e7eb; font-weight:600;">'+h+'</th>');
+      html += '</tr></thead><tbody>';
+      monthKeys.forEach(ym => {
+        const mrec = monthAgg[ym];
+        const arec = adsByMonth[ym] || {};
+        const avgOsa = mrec.osa_days > 0 ? (mrec.osa_sum/mrec.osa_days) : null;
+        const sales = mrec.sales;
+        const adSpend = Number(arec.ad_spend||0);
+        const adSales = Number(arec.ad_sales||0);
+        const roas = Number(arec.roi||0);
+        const tacos = sales > 0 ? (adSpend/sales)*100 : 0;
+        const aov = mrec.units > 0 ? sales/mrec.units : 0;
+        const roasColor = roas < 1.5 && roas > 0 ? '#dc2626' : roas < 2.5 && roas > 0 ? '#d97706' : roas >= 2.5 ? '#16a34a' : '#6b7280';
+        html += '<tr>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; font-weight:600;">'+sanit(monthLabelFull(ym))+'</td>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right;">'+fmtInr(sales)+'</td>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right;">'+mrec.units+'</td>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right;">'+(avgOsa!==null?avgOsa.toFixed(1)+'%':'—')+'</td>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right;">'+(adSpend>0?fmtInr(adSpend):'—')+'</td>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right;">'+(adSales>0?fmtInr(adSales):'—')+'</td>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right; color:'+roasColor+'; font-weight:600;">'+(roas>0?roas.toFixed(2):'—')+'</td>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right;">'+(tacos>0?tacos.toFixed(1)+'%':'—')+'</td>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right;">'+(aov>0?fmtInr(aov):'—')+'</td>';
+        html += '</tr>';
+      });
+      html += '</tbody></table></div>';
+
       // Two-column: SKU + City
       html += '<div style="display:grid; grid-template-columns:2fr 1fr; gap:16px; padding:16px; background:#fafafa;">';
 
@@ -1773,6 +1891,63 @@
       });
       html += '</tbody></table></div>';
 
+      // V49: Warehouse snapshot + reorder recommendations
+      if (warehouse) {
+        html += '<div style="padding:0 16px 16px 16px; background:#fafafa;">';
+        html += '<div style="font-weight:600; font-size:13px; margin-bottom:8px; color:#374151;">Warehouse + reorder</div>';
+        html += '<div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">';
+        // Warehouse snapshot box
+        html += '<div style="background:#fff; border:1px solid #e5e7eb; border-radius:4px; padding:12px;">';
+        html += '<div style="font-size:11px; color:#6b7280; text-transform:uppercase; letter-spacing:0.05em; margin-bottom:8px;">Blinkit Seller Hub — as of '+sanit(warehouse.snapshot_date||'—')+'</div>';
+        html += '<div style="display:grid; grid-template-columns:repeat(3,1fr); gap:8px; font-size:12px;">';
+        const wh = [
+          ['Sales 7d', (warehouse.sales_last_7d||0)+' u'],
+          ['Sales 15d', (warehouse.sales_last_15d||0)+' u'],
+          ['Sales 30d', (warehouse.sales_last_30d||0)+' u'],
+          ['Sellable stock', (warehouse.total_sellable_qty||0).toLocaleString('en-IN')+' u'],
+          ['Darkstore (FE)', (warehouse.darkstore_qty||0).toLocaleString('en-IN')+' u'],
+          ['Incoming scheduled', (warehouse.incoming_scheduled_qty||0)+' u']
+        ];
+        wh.forEach(([k,v]) => html += '<div><div style="color:#6b7280; font-size:10px;">'+k+'</div><div style="font-weight:600;">'+v+'</div></div>');
+        if (doi) {
+          const doiColor = doi > 90 ? '#d97706' : doi < 20 ? '#dc2626' : '#16a34a';
+          html += '<div style="grid-column: 1 / -1; margin-top:8px; padding-top:8px; border-top:1px solid #e5e7eb;"><span style="color:#6b7280;">Days of inventory: </span><span style="font-weight:600; color:'+doiColor+';">'+doi+'d</span> <span style="color:#6b7280; font-size:11px;">at current 30d run-rate ('+Math.round(warehouse.sales_last_30d/30)+' units/day)</span></div>';
+        }
+        html += '</div></div>';
+
+        // Reorder recommendations box — SKUs with OSA<30% AND no open PO
+        html += '<div style="background:#fff; border:1px solid #e5e7eb; border-radius:4px; padding:12px;">';
+        html += '<div style="font-size:11px; color:#6b7280; text-transform:uppercase; letter-spacing:0.05em; margin-bottom:8px;">Reorder recommendations</div>';
+        const reorderList = topSkus.filter(s => Number(s.avg_osa_pct||0) < 30 && Number(s.open_po_qty||0) === 0 && Number(s.sales_mrp||0) > 5000)
+          .sort((a,b) => Number(a.avg_osa_pct||0) - Number(b.avg_osa_pct||0))
+          .slice(0,8);
+        if (reorderList.length === 0) {
+          html += '<div style="color:#16a34a; font-size:12px;">✓ No urgent reorder gaps — all top SKUs either have healthy OSA or an open PO.</div>';
+        } else {
+          html += '<table style="width:100%; font-size:11px; border-collapse:collapse;"><tbody>';
+          reorderList.forEach(s => {
+            const osa = Number(s.avg_osa_pct||0);
+            const nameShort = String(s.product_name||'').replace(/^Curio Lifestyle\s+/,'').slice(0,36);
+            // Rough reorder qty = 60-day cover at current monthly velocity
+            const monthlyUnits = Number(s.qty_sold||0);
+            const reorderQty = monthlyUnits > 0 ? Math.max(100, Math.ceil(monthlyUnits * 2 / 50) * 50) : 100;
+            html += '<tr>';
+            html += '<td style="padding:4px 6px; border-bottom:1px solid #f3f4f6;" title="'+sanit(s.product_name||'')+'">'+sanit(nameShort)+'</td>';
+            html += '<td style="padding:4px 6px; border-bottom:1px solid #f3f4f6; text-align:right; color:'+(osa<10?'#dc2626':'#d97706')+'; font-weight:600;">OSA '+osa.toFixed(1)+'%</td>';
+            html += '<td style="padding:4px 6px; border-bottom:1px solid #f3f4f6; text-align:right;">~'+reorderQty+' u</td>';
+            html += '</tr>';
+          });
+          html += '</tbody></table>';
+          html += '<div style="font-size:10px; color:#6b7280; margin-top:8px;">Qty estimate = ~2 months cover at current velocity (min 100). Override based on buying-season judgment.</div>';
+        }
+        html += '</div>';
+
+        html += '</div></div>'; // end grid + warehouse-reorder section
+      }
+
+      // V49: expand panel to be full-page content (no border/margin issues)
+      panel.style.cssText = 'margin:0 0 16px 0; padding:0; border:1px solid #d1d5db; border-radius:8px; background:#fafafa; overflow:hidden;';
+
       panel.innerHTML = html;
 
       // Insert at top of page-blinkit (replace if already inserted — idempotent)
@@ -1780,7 +1955,7 @@
       if (existing) existing.replaceWith(panel);
       else pg.insertBefore(panel, pg.firstChild);
 
-      console.log('[sp'+VERSION+'] Dcluttr Live panel rendered: '+topSkus.length+' SKUs, '+(effectiveCityRows?.length||0)+' cities, '+(ads_rows?.length||0)+' ad months');
+      console.log('[sp'+VERSION+'] Dcluttr Live panel rendered: '+topSkus.length+' SKUs, '+(effectiveCityRows?.length||0)+' cities, '+(ads_rows?.length||0)+' ad months, '+last60.length+' chart days');
     } catch(e) { console.error('[sp'+VERSION+'] renderDcluttrLivePanel err', e); }
   }
   let pending = false;
