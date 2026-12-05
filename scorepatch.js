@@ -1,9 +1,9 @@
-/* scorepatch V45 - V44 + idempotent monthly-totals patch (recompute Total from sum of channels, mark rows as patched) */
+/* scorepatch V46 - V45 + fetch ALL dcluttr_blinkit_date rows (was 95d window, missed Aug) */
 (function(){
   const SB_URL = 'https://cikyevecsuamzndxfpir.supabase.co/rest/v1/';
   const SB_KEY = 'sb_publishable_GOTgzhOGd5ZEhwRFqJhDOQ_LEAmPkRH';
   const BLACKLIST = ['probe','AUDIT_v11','TEST_DIAGNOSTIC'];
-  const VERSION = 'V45';
+  const VERSION = 'V46';
   console.log('scorepatch '+VERSION+' loaded');
 
   function istDate(d){ d=d||new Date(); return new Date(d.getTime()+5.5*3600*1000).toISOString().slice(0,10); }
@@ -1296,10 +1296,8 @@
   };
   async function fetchBlinkitReconciled() {
     try {
-      // Pull monthly aggregates from dcluttr_blinkit_date; PostgREST doesn't do GROUP BY directly,
-      // so pull per-day for last ~90d then bucket client-side.
-      const since = new Date(Date.now() - 95*86400*1000).toISOString().slice(0,10);
-      const r = await fetch(SB_URL+'dcluttr_blinkit_date?select=date,sales_mrp,qty_sold&date=gte.'+since+'&order=date.asc', {
+      // V46: pull all dcluttr_blinkit_date rows (table max ~200 rows, fits in default limit)
+      const r = await fetch(SB_URL+'dcluttr_blinkit_date?select=date,sales_mrp,qty_sold&order=date.asc&limit=1000', {
         headers: {apikey: SB_KEY, Authorization: 'Bearer '+SB_KEY}
       });
       if (!r.ok) return;
