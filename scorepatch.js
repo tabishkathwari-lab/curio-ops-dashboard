@@ -1,9 +1,9 @@
-/* scorepatch V47 - V46 + new "Live from Dcluttr" panel on Blinkit page (KPIs, SKU OSA, cities, ads, warehouse) */
+/* scorepatch V48 - V47 + self-healing Dcluttr panel (re-inject when SPA rebuilds page-blinkit) */
 (function(){
   const SB_URL = 'https://cikyevecsuamzndxfpir.supabase.co/rest/v1/';
   const SB_KEY = 'sb_publishable_GOTgzhOGd5ZEhwRFqJhDOQ_LEAmPkRH';
   const BLACKLIST = ['probe','AUDIT_v11','TEST_DIAGNOSTIC'];
-  const VERSION = 'V47';
+  const VERSION = 'V48';
   console.log('scorepatch '+VERSION+' loaded');
 
   function istDate(d){ d=d||new Date(); return new Date(d.getTime()+5.5*3600*1000).toISOString().slice(0,10); }
@@ -1482,6 +1482,7 @@
   }
 
   // V41: persistent observer that re-runs blinkit reconcile when SPA re-renders page-blinkit/home/monthly
+  // V48: same observer also re-injects the Dcluttr Live panel when page-blinkit gets rebuilt by the SPA
   let __blinkitReconcilePending = false;
   function __scheduleBlinkitReconcile(){
     if (__blinkitReconcilePending) return;
@@ -1489,6 +1490,13 @@
     setTimeout(async () => {
       __blinkitReconcilePending = false;
       try { await patchBlinkitSalesReconcile(); } catch(e){}
+      // V48: also re-render Dcluttr panel if it's missing from page-blinkit
+      try {
+        const bk = document.getElementById('page-blinkit');
+        if (bk && !document.getElementById('sp-dcluttr-live-panel')) {
+          await renderDcluttrLivePanel();
+        }
+      } catch(e){}
     }, 300);
   }
   function __installBlinkitReconcileObservers(){
@@ -1497,9 +1505,16 @@
       if (!el || el.dataset.sp41Obs) return;
       el.dataset.sp41Obs = '1';
       new MutationObserver(muts => {
-        // only re-run when meaningful text changes (text nodes or new table rows)
+        // V48: trigger on ANY childList mutation in page-blinkit (so panel gets re-injected after SPA rebuild)
+        // OR when stale reconcile values appear anywhere
         for (const m of muts) {
-          if (m.type === 'characterData' || m.addedNodes.length > 0) {
+          if (m.type === 'characterData' || m.addedNodes.length > 0 || m.removedNodes.length > 0) {
+            // Trigger on any structural change to page-blinkit (ensures panel re-injection)
+            if (pid === 'page-blinkit') {
+              __scheduleBlinkitReconcile();
+              return;
+            }
+            // For other pages, only re-run if stale values are present
             const txt = el.textContent || '';
             if (/15[.,]?16|15,?16,?013|1410/.test(txt)) {
               __scheduleBlinkitReconcile();
