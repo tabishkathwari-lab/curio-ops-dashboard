@@ -1,9 +1,9 @@
-/* scorepatch V46 - V45 + fetch ALL dcluttr_blinkit_date rows (was 95d window, missed Aug) */
+/* scorepatch V47 - V46 + new "Live from Dcluttr" panel on Blinkit page (KPIs, SKU OSA, cities, ads, warehouse) */
 (function(){
   const SB_URL = 'https://cikyevecsuamzndxfpir.supabase.co/rest/v1/';
   const SB_KEY = 'sb_publishable_GOTgzhOGd5ZEhwRFqJhDOQ_LEAmPkRH';
   const BLACKLIST = ['probe','AUDIT_v11','TEST_DIAGNOSTIC'];
-  const VERSION = 'V46';
+  const VERSION = 'V47';
   console.log('scorepatch '+VERSION+' loaded');
 
   function istDate(d){ d=d||new Date(); return new Date(d.getTime()+5.5*3600*1000).toISOString().slice(0,10); }
@@ -1585,9 +1585,188 @@
     await patchMonthlyTotalsPage();
     await fetchBlinkitReconciled();
     await patchBlinkitSalesReconcile();
+    await renderDcluttrLivePanel();
     __installBlinkitReconcileObservers();
     __installSyncBtnSafetyNet();
     await patchScorecard();
+  }
+
+  // V47: Build a new "Live from Dcluttr" panel at the top of page-blinkit so every seeded signal is visible.
+  async function renderDcluttrLivePanel() {
+    try {
+      const pg = document.getElementById('page-blinkit');
+      if (!pg) return;
+      const hdrs = {apikey: SB_KEY, Authorization: 'Bearer '+SB_KEY};
+
+      // Pull current-month snapshot from all 5 tables
+      const mb = monthBounds();
+      const curYM = mb.ym;
+      const [date_rows, sku_rows, city_rows, ads_rows, wh_rows] = await Promise.all([
+        fetch(SB_URL+'dcluttr_blinkit_date?select=*&order=date.desc&limit=400', {headers:hdrs}).then(r=>r.json()),
+        fetch(SB_URL+'dcluttr_blinkit_sku?select=*&month=eq.'+curYM+'&order=sales_mrp.desc&limit=50', {headers:hdrs}).then(r=>r.json()),
+        fetch(SB_URL+'dcluttr_blinkit_city?select=*&month=eq.'+curYM+'&order=sales_mrp.desc&limit=30', {headers:hdrs}).then(r=>r.json()),
+        fetch(SB_URL+'dcluttr_blinkit_ads?select=*&order=month.desc&limit=12', {headers:hdrs}).then(r=>r.json()),
+        fetch(SB_URL+'dcluttr_blinkit_warehouse?select=*&order=snapshot_date.desc&limit=1', {headers:hdrs}).then(r=>r.json())
+      ]);
+
+      // If SKU/city month=current returned empty (early in the month before daily sku refresh), fall back to last month
+      let skuMonthLabel = curYM;
+      let effectiveSkuRows = sku_rows;
+      let effectiveCityRows = city_rows;
+      if ((!Array.isArray(sku_rows) || sku_rows.length === 0) && (!Array.isArray(city_rows) || city_rows.length === 0)) {
+        const pmb = prevMonthBounds(mb);
+        const prevYM = pmb.y + '-' + String(pmb.m).padStart(2,'0');
+        skuMonthLabel = prevYM;
+        const [sku2, city2] = await Promise.all([
+          fetch(SB_URL+'dcluttr_blinkit_sku?select=*&month=eq.'+prevYM+'&order=sales_mrp.desc&limit=50', {headers:hdrs}).then(r=>r.json()),
+          fetch(SB_URL+'dcluttr_blinkit_city?select=*&month=eq.'+prevYM+'&order=sales_mrp.desc&limit=30', {headers:hdrs}).then(r=>r.json())
+        ]);
+        effectiveSkuRows = Array.isArray(sku2) ? sku2 : [];
+        effectiveCityRows = Array.isArray(city2) ? city2 : [];
+      }
+
+      // Monthly roll-ups from date_rows
+      const monthAgg = {};
+      (Array.isArray(date_rows) ? date_rows : []).forEach(r => {
+        const ym = String(r.date).slice(0,7);
+        if (!monthAgg[ym]) monthAgg[ym] = {sales: 0, units: 0, days: 0, osa_sum: 0, osa_days: 0};
+        monthAgg[ym].sales += Number(r.sales_mrp||0);
+        monthAgg[ym].units += Number(r.qty_sold||0);
+        monthAgg[ym].days += 1;
+        if (r.wt_osa_pct != null && Number(r.wt_osa_pct) > 0) {
+          monthAgg[ym].osa_sum += Number(r.wt_osa_pct);
+          monthAgg[ym].osa_days += 1;
+        }
+      });
+      const cur = monthAgg[curYM] || {sales:0, units:0, days:0, osa_sum:0, osa_days:0};
+      const pmb = prevMonthBounds(mb);
+      const prevYM = pmb.y + '-' + String(pmb.m).padStart(2,'0');
+      const prev = monthAgg[prevYM] || {sales:0, units:0, days:0, osa_sum:0, osa_days:0};
+      const avgOsaCur = cur.osa_days > 0 ? (cur.osa_sum/cur.osa_days).toFixed(1) : '—';
+      const avgOsaPrev = prev.osa_days > 0 ? (prev.osa_sum/prev.osa_days).toFixed(1) : '—';
+      const latestDay = (Array.isArray(date_rows) && date_rows[0]) ? date_rows[0] : null;
+      const latestRefresh = latestDay ? String(latestDay.date) : '—';
+
+      const warehouse = Array.isArray(wh_rows) && wh_rows[0] ? wh_rows[0] : null;
+      const doi = (warehouse && warehouse.sales_last_30d && warehouse.sales_last_30d > 0) ? Math.round(warehouse.total_sellable_qty / (warehouse.sales_last_30d/30)) : null;
+
+      // SKU alerts: top-5 by sales with OSA < 20%
+      const topSkus = (Array.isArray(effectiveSkuRows) ? effectiveSkuRows : []).slice(0,10);
+      const osaAlerts = topSkus.filter(s => Number(s.avg_osa_pct||0) < 20 && Number(s.sales_mrp||0) > 10000).length;
+      const noPoAlerts = topSkus.filter(s => Number(s.open_po_qty||0) === 0 && Number(s.avg_osa_pct||0) < 30).length;
+
+      // Build panel HTML (self-contained, inline styles for isolation)
+      const panel = document.createElement('section');
+      panel.id = 'sp-dcluttr-live-panel';
+      panel.style.cssText = 'margin:16px 0 24px 0; padding:0; border:1px solid #d1d5db; border-radius:8px; background:#fafafa; overflow:hidden;';
+
+      const monthLabelFull = (ym) => {
+        if (!ym || !ym.match) return ym;
+        const m = ym.match(/^(\d{4})-(\d{2})$/);
+        if (!m) return ym;
+        const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+        return months[parseInt(m[2],10)-1] + " '" + m[1].slice(2);
+      };
+
+      const sanit = s => String(s==null?'':s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+      let html = '';
+      html += '<div style="padding:12px 16px; background:#1f2937; color:#f9fafb; display:flex; justify-content:space-between; align-items:center; font-weight:600;">';
+      html += '<span>📊 Live from Dcluttr — Blinkit brand analytics</span>';
+      html += '<span style="font-size:12px; opacity:0.75;">Last data point: '+sanit(latestRefresh)+' · Source: mcp.dcluttr.ai brand 1833</span>';
+      html += '</div>';
+
+      // KPI strip
+      html += '<div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:1px; background:#d1d5db;">';
+      const kpi = (label, val, sub) => `<div style="background:#fff; padding:10px 12px;"><div style="font-size:11px; color:#6b7280; text-transform:uppercase; letter-spacing:0.05em;">${label}</div><div style="font-size:18px; font-weight:700; color:#111827; margin-top:4px;">${sanit(val)}</div>${sub?'<div style="font-size:11px; color:#6b7280; margin-top:2px;">'+sanit(sub)+'</div>':''}</div>`;
+      html += kpi(monthLabelFull(curYM)+' MTD sales', '₹'+Math.round(cur.sales).toLocaleString('en-IN'), cur.units+' units · '+cur.days+' days');
+      html += kpi(monthLabelFull(prevYM)+' sales', '₹'+Math.round(prev.sales).toLocaleString('en-IN'), prev.units+' units');
+      html += kpi('Avg OSA % '+monthLabelFull(curYM), avgOsaCur+'%', 'prev '+avgOsaPrev+'%');
+      html += kpi('Active SKUs', (latestDay && latestDay.assortment) ? latestDay.assortment : '—', 'Dcluttr assortment');
+      if (warehouse) {
+        html += kpi('Darkstore stock', warehouse.total_sellable_qty ? Number(warehouse.total_sellable_qty).toLocaleString('en-IN')+' u' : '—', (warehouse.darkstore_qty||0)+' FE · '+(warehouse.incoming_scheduled_qty||0)+' incoming');
+        html += kpi('Days of inventory', doi ? doi+'d' : '—', 'at 30d run-rate');
+      }
+      html += kpi('OSA alerts', osaAlerts+'', '<20% on top-5 SKUs');
+      html += kpi('No-PO alerts', noPoAlerts+'', 'needs reorder');
+      html += '</div>';
+
+      // Two-column: SKU + City
+      html += '<div style="display:grid; grid-template-columns:2fr 1fr; gap:16px; padding:16px; background:#fafafa;">';
+
+      // SKU table
+      html += '<div><div style="font-weight:600; font-size:13px; margin-bottom:8px; color:#374151;">Top SKUs — '+monthLabelFull(skuMonthLabel)+' ('+topSkus.length+')</div>';
+      html += '<table style="width:100%; border-collapse:collapse; font-size:12px; background:#fff; border:1px solid #e5e7eb;">';
+      html += '<thead style="background:#f3f4f6;"><tr>';
+      ['SKU','Sales','Units','OSA %','FE stock','Open PO'].forEach(h => html += '<th style="padding:6px 8px; text-align:left; border-bottom:1px solid #e5e7eb; font-weight:600;">'+h+'</th>');
+      html += '</tr></thead><tbody>';
+      topSkus.forEach(s => {
+        const osaNum = Number(s.avg_osa_pct||0);
+        const osaColor = osaNum < 10 ? '#dc2626' : osaNum < 25 ? '#d97706' : '#111827';
+        const poNum = Number(s.open_po_qty||0);
+        const poColor = poNum === 0 && osaNum < 30 ? '#dc2626' : '#6b7280';
+        const nameShort = String(s.product_name||'').replace(/^Curio Lifestyle\s+/,'').slice(0,42);
+        html += '<tr>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6;" title="'+sanit(s.product_name||'')+'">'+sanit(nameShort)+'</td>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right;">₹'+Number(s.sales_mrp||0).toLocaleString('en-IN')+'</td>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right;">'+(s.qty_sold||0)+'</td>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right; color:'+osaColor+'; font-weight:'+(osaNum<25?'600':'400')+';">'+osaNum.toFixed(1)+'%</td>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right;">'+(s.frontend_inv||0)+'</td>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right; color:'+poColor+';">'+(poNum===0?'— ⚠':poNum)+'</td>';
+        html += '</tr>';
+      });
+      html += '</tbody></table></div>';
+
+      // City breakdown
+      html += '<div><div style="font-weight:600; font-size:13px; margin-bottom:8px; color:#374151;">City split — '+monthLabelFull(skuMonthLabel)+'</div>';
+      html += '<table style="width:100%; border-collapse:collapse; font-size:12px; background:#fff; border:1px solid #e5e7eb;">';
+      html += '<thead style="background:#f3f4f6;"><tr>';
+      ['City','Sales','OSA %','Paid SoV'].forEach(h => html += '<th style="padding:6px 8px; text-align:left; border-bottom:1px solid #e5e7eb; font-weight:600;">'+h+'</th>');
+      html += '</tr></thead><tbody>';
+      (Array.isArray(effectiveCityRows)?effectiveCityRows:[]).forEach(c => {
+        html += '<tr>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-transform:capitalize;">'+sanit(c.city||'')+'</td>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right;">₹'+Number(c.sales_mrp||0).toLocaleString('en-IN')+'</td>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right;">'+(Number(c.wt_osa_pct||0)).toFixed(0)+'%</td>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right;">'+(Number(c.ad_sov||0)*100).toFixed(1)+'%</td>';
+        html += '</tr>';
+      });
+      html += '</tbody></table></div>';
+
+      html += '</div>'; // end two-column
+
+      // Ad ROAS table full-width
+      html += '<div style="padding:0 16px 16px 16px; background:#fafafa;">';
+      html += '<div style="font-weight:600; font-size:13px; margin-bottom:8px; color:#374151;">Ad performance by month</div>';
+      html += '<table style="width:100%; border-collapse:collapse; font-size:12px; background:#fff; border:1px solid #e5e7eb;">';
+      html += '<thead style="background:#f3f4f6;"><tr>';
+      ['Month','Ad spend','Ad sales','Total ROAS','Direct ROAS','Impressions','Clicks','CTR'].forEach(h => html += '<th style="padding:6px 8px; text-align:left; border-bottom:1px solid #e5e7eb; font-weight:600;">'+h+'</th>');
+      html += '</tr></thead><tbody>';
+      (Array.isArray(ads_rows)?ads_rows:[]).forEach(a => {
+        const roas = Number(a.roi||0);
+        const roasColor = roas < 1.5 ? '#dc2626' : roas < 2.5 ? '#d97706' : '#16a34a';
+        html += '<tr>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6;">'+sanit(monthLabelFull(a.month))+'</td>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right;">₹'+Math.round(Number(a.ad_spend||0)).toLocaleString('en-IN')+'</td>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right;">₹'+Math.round(Number(a.ad_sales||0)).toLocaleString('en-IN')+'</td>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right; color:'+roasColor+'; font-weight:600;">'+roas.toFixed(2)+'</td>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right;">'+Number(a.direct_roas||0).toFixed(2)+'</td>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right;">'+Number(a.impressions||0).toLocaleString('en-IN')+'</td>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right;">'+Number(a.clicks||0).toLocaleString('en-IN')+'</td>';
+        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right;">'+(Number(a.ctr||0)*100).toFixed(2)+'%</td>';
+        html += '</tr>';
+      });
+      html += '</tbody></table></div>';
+
+      panel.innerHTML = html;
+
+      // Insert at top of page-blinkit (replace if already inserted — idempotent)
+      const existing = document.getElementById('sp-dcluttr-live-panel');
+      if (existing) existing.replaceWith(panel);
+      else pg.insertBefore(panel, pg.firstChild);
+
+      console.log('[sp'+VERSION+'] Dcluttr Live panel rendered: '+topSkus.length+' SKUs, '+(effectiveCityRows?.length||0)+' cities, '+(ads_rows?.length||0)+' ad months');
+    } catch(e) { console.error('[sp'+VERSION+'] renderDcluttrLivePanel err', e); }
   }
   let pending = false;
   function schedule(){
