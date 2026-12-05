@@ -1,9 +1,9 @@
-/* scorepatch V44 - V43 + dynamic current-month patching (tile, home MTD, monthly table rows) */
+/* scorepatch V45 - V44 + idempotent monthly-totals patch (recompute Total from sum of channels, mark rows as patched) */
 (function(){
   const SB_URL = 'https://cikyevecsuamzndxfpir.supabase.co/rest/v1/';
   const SB_KEY = 'sb_publishable_GOTgzhOGd5ZEhwRFqJhDOQ_LEAmPkRH';
   const BLACKLIST = ['probe','AUDIT_v11','TEST_DIAGNOSTIC'];
-  const VERSION = 'V44';
+  const VERSION = 'V45';
   console.log('scorepatch '+VERSION+' loaded');
 
   function istDate(d){ d=d||new Date(); return new Date(d.getTime()+5.5*3600*1000).toISOString().slice(0,10); }
@@ -1438,7 +1438,8 @@
           });
         });
       }
-      // V43: page-monthly — patch every month row whose BLINKIT_RECONCILED has a value; recompute Total
+      // V45: page-monthly — idempotent. Set Blinkit cell from BLINKIT_RECONCILED, recompute Total as
+      // sum of non-Total channel cells in the row (not delta math).
       const mon = document.getElementById('page-monthly');
       if (mon) {
         const MONTH_LABEL_TO_YM = {Jan:'01',Feb:'02',Mar:'03',Apr:'04',May:'05',Jun:'06',Jul:'07',Aug:'08',Sep:'09',Oct:'10',Nov:'11',Dec:'12'};
@@ -1447,23 +1448,34 @@
           const blinkitIdx = hdrs.findIndex(h => /Blinkit/i.test(h));
           const totalIdx = hdrs.indexOf('Total');
           if (blinkitIdx < 0) return;
+          // Identify all "channel" columns: everything that's neither the month label (col 0) nor Total
+          const channelIdxs = hdrs.map((h,i) => (i > 0 && i !== totalIdx) ? i : -1).filter(i => i >= 0);
           Array.from(t.querySelectorAll('tbody tr')).forEach(tr => {
             const cells = Array.from(tr.querySelectorAll('td'));
             const monthLbl = cells[0]?.textContent?.trim() || '';
-            // Parse "Nov 2026" -> "2026-11"
-            const m = monthLbl.match(/([A-Z][a-z]{2})\s*(\d{4})/);
+            // Parse "Nov 2026" or "Nov '26" -> "2026-11"
+            const m = monthLbl.match(/([A-Z][a-z]{2})[\s']*(\d{2,4})/);
             if (!m) return;
-            const ym = m[2] + '-' + (MONTH_LABEL_TO_YM[m[1]] || '');
+            let yr = m[2];
+            if (yr.length === 2) yr = '20' + yr;
+            const ym = yr + '-' + (MONTH_LABEL_TO_YM[m[1]] || '');
             const rec = BLINKIT_RECONCILED[ym];
             if (!rec) return;
-            const oldBlinkit = parseAmountLoose(cells[blinkitIdx]?.textContent);
-            const newBlinkit = rec.total_sales;
-            if (Math.abs(oldBlinkit - newBlinkit) < 100) return; // skip if already equal
-            cells[blinkitIdx].textContent = rupee(newBlinkit);
+            // Set Blinkit cell idempotently
+            const targetBlinkit = rupee(rec.total_sales);
+            if (cells[blinkitIdx] && cells[blinkitIdx].textContent.trim() !== targetBlinkit) {
+              cells[blinkitIdx].textContent = targetBlinkit;
+            }
+            // Recompute Total by summing channel cells
             if (totalIdx >= 0 && cells[totalIdx]) {
-              const oldTotal = parseAmountLoose(cells[totalIdx].textContent);
-              const delta = newBlinkit - oldBlinkit;
-              cells[totalIdx].textContent = rupee(Math.max(0, Math.round(oldTotal + delta)));
+              let sum = 0;
+              channelIdxs.forEach(ci => {
+                if (cells[ci]) sum += parseAmountLoose(cells[ci].textContent);
+              });
+              const targetTotal = rupee(Math.max(0, Math.round(sum)));
+              if (cells[totalIdx].textContent.trim() !== targetTotal) {
+                cells[totalIdx].textContent = targetTotal;
+              }
             }
           });
         });
