@@ -1,9 +1,9 @@
-/* scorepatch V42 - V41 + sync-button safety net: auto-reset "Syncing..." stuck buttons */
+/* scorepatch V43 - V42 + live Dcluttr reads from dcluttr_blinkit_date/_ads tables (replaces hardcoded BLINKIT_RECONCILED) */
 (function(){
   const SB_URL = 'https://cikyevecsuamzndxfpir.supabase.co/rest/v1/';
   const SB_KEY = 'sb_publishable_GOTgzhOGd5ZEhwRFqJhDOQ_LEAmPkRH';
   const BLACKLIST = ['probe','AUDIT_v11','TEST_DIAGNOSTIC'];
-  const VERSION = 'V42';
+  const VERSION = 'V43';
   console.log('scorepatch '+VERSION+' loaded');
 
   function istDate(d){ d=d||new Date(); return new Date(d.getTime()+5.5*3600*1000).toISOString().slice(0,10); }
@@ -1286,12 +1286,38 @@
     } catch(e) { console.error('[sp'+VERSION+'] monthly totals err', e); }
   }
 
-  // V36: Blinkit sales reconciliation - override Nov/Oct with Blinkit Seller Hub delivered-only values
-  // Our sales_blinkit counts gross placed orders (incl cancelled/returned). Blinkit's own Performance view shows only delivered.
-  const BLINKIT_RECONCILED = {
-    '2026-11': { total_sales: 1015136, units: 942 },
-    '2026-10': { total_sales: 725933,  units: 613 }
+  // V43: Blinkit sales reconciliation now reads LIVE from dcluttr_blinkit_date (Supabase, seeded from Dcluttr MCP)
+  // Was hardcoded in V36 (from manual Blinkit Seller Hub scrape). Now auto-refreshes as Dcluttr backfills.
+  // BLINKIT_RECONCILED is populated at runtime from fetchBlinkitReconciled(); falls back to last-known safe values
+  // if the Supabase read fails so the page never shows a zero.
+  let BLINKIT_RECONCILED = {
+    '2026-11': { total_sales: 1261695, units: 1170 },
+    '2026-10': { total_sales: 726935,  units: 613 }
   };
+  async function fetchBlinkitReconciled() {
+    try {
+      // Pull monthly aggregates from dcluttr_blinkit_date; PostgREST doesn't do GROUP BY directly,
+      // so pull per-day for last ~90d then bucket client-side.
+      const since = new Date(Date.now() - 95*86400*1000).toISOString().slice(0,10);
+      const r = await fetch(SB_URL+'dcluttr_blinkit_date?select=date,sales_mrp,qty_sold&date=gte.'+since+'&order=date.asc', {
+        headers: {apikey: SB_KEY, Authorization: 'Bearer '+SB_KEY}
+      });
+      if (!r.ok) return;
+      const rows = await r.json();
+      const bucket = {};
+      for (const row of rows) {
+        const ym = String(row.date).slice(0,7);
+        if (!bucket[ym]) bucket[ym] = {total_sales: 0, units: 0};
+        bucket[ym].total_sales += Number(row.sales_mrp||0);
+        bucket[ym].units += Number(row.qty_sold||0);
+      }
+      // Round to integer and merge over defaults
+      for (const ym of Object.keys(bucket)) {
+        BLINKIT_RECONCILED[ym] = {total_sales: Math.round(bucket[ym].total_sales), units: Math.round(bucket[ym].units)};
+      }
+      console.log('[sp'+VERSION+'] dcluttr_blinkit_date loaded months:', Object.keys(bucket).sort().join(','));
+    } catch(e) { console.warn('[sp'+VERSION+'] dcluttr fetch err', e); }
+  }
   function parseAmountLoose(s){
     if(!s) return 0;
     const m = String(s).match(/([\d.,]+)\s*(Cr|L|K)?/i);
@@ -1519,6 +1545,7 @@
     await patchBlinkitAdsTable();
     await patchHomeAdvertisingCost();
     await patchMonthlyTotalsPage();
+    await fetchBlinkitReconciled();
     await patchBlinkitSalesReconcile();
     __installBlinkitReconcileObservers();
     __installSyncBtnSafetyNet();
