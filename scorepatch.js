@@ -1,9 +1,9 @@
-/* scorepatch V53 - V52 + data-signature short-circuit (was comparing raw vs browser-normalized HTML, always false) */
+/* scorepatch V54 - V53 + Primary vs Secondary as grouped bar chart (user feedback: table was too cluttered) */
 (function(){
   const SB_URL = 'https://cikyevecsuamzndxfpir.supabase.co/rest/v1/';
   const SB_KEY = 'sb_publishable_GOTgzhOGd5ZEhwRFqJhDOQ_LEAmPkRH';
   const BLACKLIST = ['probe','AUDIT_v11','TEST_DIAGNOSTIC'];
-  const VERSION = 'V53';
+  const VERSION = 'V54';
 
   // V51: flag to mark our own DOM mutations so observer can skip them
   let __spSelfMutating = 0;
@@ -1961,7 +1961,7 @@
       });
       html += '</tbody></table></div>';
 
-      // V50: Historical Primary vs Secondary
+      // V50: Historical Primary vs Secondary (bucket invoices + credit notes by month)
       const primMonthly = {};
       (Array.isArray(inv_rows) ? inv_rows : []).forEach(i => {
         const ym = String(i.date||'').slice(0,7);
@@ -1973,30 +1973,74 @@
         if (!ym) return;
         primMonthly[ym] = (primMonthly[ym]||0) - Number(c.total||0);
       });
-      // All months we have EITHER a primary or secondary datapoint for, descending
-      const allMonths = Array.from(new Set([...Object.keys(primMonthly), ...Object.keys(monthAgg)])).sort().reverse();
-      html += '<div style="padding:0 16px 16px 16px; background:#fafafa;">';
-      html += '<div style="font-weight:600; font-size:13px; margin-bottom:8px; color:#374151;">Primary vs Secondary — historical</div>';
-      html += '<div style="font-size:11px; color:#6b7280; margin-bottom:6px;">Primary = Curio → Blinkit warehouse (Zoho invoices net of credit notes to BLINK COMMERCE). Secondary = Blinkit → customer (Dcluttr MRP). Sell-through = Secondary ÷ Primary (same month).</div>';
-      html += '<table style="width:100%; border-collapse:collapse; font-size:12px; background:#fff; border:1px solid #e5e7eb;">';
-      html += '<thead style="background:#f3f4f6;"><tr>';
-      ['Month','Primary (net)','Secondary (MRP)','Sell-through','Gap'].forEach(h => html += '<th style="padding:6px 8px; text-align:left; border-bottom:1px solid #e5e7eb; font-weight:600;">'+h+'</th>');
-      html += '</tr></thead><tbody>';
-      allMonths.forEach(ym => {
+      // All months ascending for the chart (chronological left-to-right)
+      const allMonthsAsc = Array.from(new Set([...Object.keys(primMonthly), ...Object.keys(monthAgg)])).sort();
+      // V54: render as grouped bar chart instead of table
+      html += '<div style="padding:16px; background:#fafafa;">';
+      html += '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">';
+      html += '<div style="font-weight:600; font-size:13px; color:#374151;">Primary vs Secondary — historical</div>';
+      html += '<div style="display:flex; gap:16px; font-size:11px; color:#6b7280;">';
+      html += '<span style="display:inline-flex; align-items:center; gap:5px;"><span style="display:inline-block; width:12px; height:12px; background:#2563eb; border-radius:2px;"></span>Primary (Curio→Blinkit, net)</span>';
+      html += '<span style="display:inline-flex; align-items:center; gap:5px;"><span style="display:inline-block; width:12px; height:12px; background:#16a34a; border-radius:2px;"></span>Secondary (Blinkit→customer, Dcluttr)</span>';
+      html += '</div></div>';
+
+      // Chart dimensions
+      const CW = 1100, CH = 320, CP_L = 60, CP_R = 20, CP_T = 20, CP_B = 60;
+      const bandWidth = (CW - CP_L - CP_R) / Math.max(allMonthsAsc.length, 1);
+      const barWidth = Math.min(28, bandWidth * 0.35);
+      const maxV = Math.max(
+        ...Object.values(primMonthly).map(v => Math.max(0, v)),
+        ...Object.values(monthAgg).map(m => m.sales || 0),
+        1
+      );
+      const yScale = v => CH - CP_B - (Math.max(0, v) / maxV) * (CH - CP_T - CP_B);
+
+      let svg = '<svg viewBox="0 0 '+CW+' '+CH+'" style="width:100%; height:'+CH+'px; background:#fff; border:1px solid #e5e7eb; border-radius:4px;" preserveAspectRatio="none">';
+      // Y-axis gridlines + labels
+      for (let i = 0; i <= 4; i++) {
+        const y = CP_T + (CH - CP_T - CP_B) * (i/4);
+        const val = maxV - (maxV) * (i/4);
+        svg += '<line x1="'+CP_L+'" y1="'+y+'" x2="'+(CW-CP_R)+'" y2="'+y+'" stroke="#e5e7eb" stroke-dasharray="2,3"/>';
+        svg += '<text x="'+(CP_L-6)+'" y="'+(y+4)+'" text-anchor="end" font-size="10" fill="#6b7280">'+fmtInr(val)+'</text>';
+      }
+      // Bars per month
+      allMonthsAsc.forEach((ym, idx) => {
+        const bandX = CP_L + idx*bandWidth + bandWidth/2;
         const prim = primMonthly[ym] || 0;
         const sec = (monthAgg[ym]||{sales:0}).sales;
-        const sellThru = (prim > 0 && sec > 0) ? (sec/prim*100) : null;
-        const sellThruColor = sellThru === null ? '#6b7280' : sellThru >= 90 ? '#16a34a' : sellThru >= 70 ? '#111827' : sellThru >= 40 ? '#d97706' : '#dc2626';
-        const gap = prim - sec;
-        html += '<tr>';
-        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; font-weight:600;">'+sanit(monthLabelFull(ym))+'</td>';
-        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right;">'+(prim>0?fmtInr(prim):prim<0?'<span style="color:#dc2626">-'+fmtInr(-prim)+'</span>':'—')+'</td>';
-        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right;">'+(sec>0?fmtInr(sec):'—')+'</td>';
-        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right; color:'+sellThruColor+'; font-weight:'+(sellThru===null?'400':'600')+';">'+(sellThru!==null?sellThru.toFixed(0)+'%':'—')+'</td>';
-        html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right; color:'+(gap>0?'#6b7280':'#16a34a')+';">'+(prim>0&&sec>0?(gap>=0?'+':'')+fmtInr(gap):'—')+'</td>';
-        html += '</tr>';
+        const primY = yScale(prim);
+        const secY = yScale(sec);
+        // Primary bar (left of band center)
+        if (prim > 0) {
+          svg += '<rect x="'+(bandX - barWidth - 2)+'" y="'+primY+'" width="'+barWidth+'" height="'+(CH - CP_B - primY)+'" fill="#2563eb" rx="2"/>';
+          svg += '<text x="'+(bandX - barWidth/2 - 2)+'" y="'+(primY - 4)+'" text-anchor="middle" font-size="9" fill="#2563eb" font-weight="600">'+fmtInr(prim)+'</text>';
+        } else if (prim < 0) {
+          // show a small red dot at baseline to indicate credit-note-only month
+          svg += '<circle cx="'+(bandX - barWidth/2 - 2)+'" cy="'+(CH - CP_B)+'" r="3" fill="#dc2626"/>';
+          svg += '<text x="'+(bandX - barWidth/2 - 2)+'" y="'+(CH - CP_B - 6)+'" text-anchor="middle" font-size="9" fill="#dc2626">CN -'+fmtInr(-prim)+'</text>';
+        }
+        // Secondary bar (right of band center)
+        if (sec > 0) {
+          svg += '<rect x="'+(bandX + 2)+'" y="'+secY+'" width="'+barWidth+'" height="'+(CH - CP_B - secY)+'" fill="#16a34a" rx="2"/>';
+          svg += '<text x="'+(bandX + barWidth/2 + 2)+'" y="'+(secY - 4)+'" text-anchor="middle" font-size="9" fill="#16a34a" font-weight="600">'+fmtInr(sec)+'</text>';
+        }
+        // Month label
+        svg += '<text x="'+bandX+'" y="'+(CH - CP_B + 15)+'" text-anchor="middle" font-size="10" fill="#374151" font-weight="600">'+monthLabelFull(ym)+'</text>';
+        // Sell-through % below month label
+        if (prim > 0 && sec > 0) {
+          const st = sec/prim*100;
+          const stColor = st >= 90 ? '#16a34a' : st >= 70 ? '#111827' : st >= 40 ? '#d97706' : '#dc2626';
+          svg += '<text x="'+bandX+'" y="'+(CH - CP_B + 30)+'" text-anchor="middle" font-size="10" fill="'+stColor+'" font-weight="700">'+st.toFixed(0)+'%</text>';
+          svg += '<text x="'+bandX+'" y="'+(CH - CP_B + 44)+'" text-anchor="middle" font-size="8" fill="#9ca3af">sell-through</text>';
+        }
       });
-      html += '</tbody></table></div>';
+      // X-axis line
+      svg += '<line x1="'+CP_L+'" y1="'+(CH-CP_B)+'" x2="'+(CW-CP_R)+'" y2="'+(CH-CP_B)+'" stroke="#374151" stroke-width="1"/>';
+      svg += '</svg>';
+      html += svg;
+
+      html += '<div style="font-size:11px; color:#6b7280; margin-top:8px;">Primary = Curio invoices to BLINK COMMERCE (Zoho, net of credit notes). Secondary = Blinkit → customer sales (Dcluttr MRP). Where only one bar shows, the other side has no data for that month.</div>';
+      html += '</div>';
 
       // Two-column: SKU + City
       html += '<div style="display:grid; grid-template-columns:2fr 1fr; gap:16px; padding:16px; background:#fafafa;">';
