@@ -1,9 +1,9 @@
-/* scorepatch V43 - V42 + live Dcluttr reads from dcluttr_blinkit_date/_ads tables (replaces hardcoded BLINKIT_RECONCILED) */
+/* scorepatch V44 - V43 + dynamic current-month patching (tile, home MTD, monthly table rows) */
 (function(){
   const SB_URL = 'https://cikyevecsuamzndxfpir.supabase.co/rest/v1/';
   const SB_KEY = 'sb_publishable_GOTgzhOGd5ZEhwRFqJhDOQ_LEAmPkRH';
   const BLACKLIST = ['probe','AUDIT_v11','TEST_DIAGNOSTIC'];
-  const VERSION = 'V43';
+  const VERSION = 'V44';
   console.log('scorepatch '+VERSION+' loaded');
 
   function istDate(d){ d=d||new Date(); return new Date(d.getTime()+5.5*3600*1000).toISOString().slice(0,10); }
@@ -1361,65 +1361,87 @@
           });
         });
       }
+      // V43: tile uses CURRENT month dynamically from BLINKIT_RECONCILED (populated by fetchBlinkitReconciled)
       const mb = monthBounds();
-      if (mb.ym === '2026-11') {
-        const tileEl = document.getElementById('ss-blinkit-mtd');
-        if (tileEl) {
-          const want = rupee(BLINKIT_RECONCILED['2026-11'].total_sales);
+      const tileEl = document.getElementById('ss-blinkit-mtd');
+      if (tileEl) {
+        const curRec = BLINKIT_RECONCILED[mb.ym];
+        if (curRec) {
+          const want = rupee(curRec.total_sales);
           if (tileEl.textContent !== want) tileEl.textContent = want;
-          if (!tileEl.dataset.sp36Obs) {
-            tileEl.dataset.sp36Obs = '1';
-            new MutationObserver(() => {
-              const w = rupee(BLINKIT_RECONCILED[monthBounds().ym]?.total_sales || 0);
-              if (w !== '₹0' && tileEl.textContent !== w) tileEl.textContent = w;
-            }).observe(tileEl, {childList:true, characterData:true, subtree:true});
-          }
+        }
+        if (!tileEl.dataset.sp43Obs) {
+          tileEl.dataset.sp43Obs = '1';
+          new MutationObserver(() => {
+            const r = BLINKIT_RECONCILED[monthBounds().ym];
+            if (!r) return;
+            const w = rupee(r.total_sales);
+            if (tileEl.textContent !== w) tileEl.textContent = w;
+          }).observe(tileEl, {childList:true, characterData:true, subtree:true});
         }
       }
-      // Also patch ALL Nov 2026 refs: 15.16L, 15,16,013, 1410 units anywhere on Blinkit page
+      // V43: sweep stale ₹15.16L / 1410 refs on blinkit page — replace with CURRENT MONTH's live Dcluttr value
+      // (was previously replacing with the hardcoded Nov value)
       if (pg) {
-        const want2 = rupee(BLINKIT_RECONCILED['2026-11'].total_sales); // ₹10.15L
-        const wantUnits = BLINKIT_RECONCILED['2026-11'].units; // 942
-        const wantFull = '10,15,136'; // without ₹ for bare number cells
-        // Walk all leaf text nodes
-        const walker = document.createTreeWalker(pg, NodeFilter.SHOW_TEXT, null);
-        const textNodes = [];
-        let n;
-        while ((n = walker.nextNode())) {
-          if (n.nodeValue && n.nodeValue.trim()) textNodes.push(n);
+        const curRec = BLINKIT_RECONCILED[mb.ym] || BLINKIT_RECONCILED['2026-11'];
+        if (curRec) {
+          const wantRupee = rupee(curRec.total_sales);
+          const wantUnits = curRec.units;
+          const wantFull = String(Math.round(curRec.total_sales)).replace(/\B(?=(\d{2})+(\d)(?!\d))/g, ',');
+          const walker = document.createTreeWalker(pg, NodeFilter.SHOW_TEXT, null);
+          const textNodes = [];
+          let n;
+          while ((n = walker.nextNode())) {
+            if (n.nodeValue && n.nodeValue.trim()) textNodes.push(n);
+          }
+          textNodes.forEach(tn => {
+            let t = tn.nodeValue;
+            const orig = t;
+            t = t.replace(/₹\s*15[.,]?\s*16\s*L/g, wantRupee);
+            t = t.replace(/₹\s*15,?16,?013/g, '₹'+wantFull);
+            t = t.replace(/\b15,?16,?013\b/g, wantFull);
+            t = t.replace(/\b1410\s*units/g, wantUnits + ' units');
+            t = t.replace(/\b1410\b(?=\s*units|\s*$)/g, String(wantUnits));
+            if (t !== orig) tn.nodeValue = t;
+          });
         }
-        textNodes.forEach(tn => {
-          let t = tn.nodeValue;
-          const orig = t;
-          t = t.replace(/₹\s*15[.,]?\s*16\s*L/g, want2);
-          t = t.replace(/₹\s*15,?16,?013/g, '₹10,15,136');
-          t = t.replace(/\b15,?16,?013\b/g, wantFull);
-          t = t.replace(/\b1410\s*units/g, wantUnits + ' units');
-          t = t.replace(/\b1410\b(?=\s*units|\s*$)/g, String(wantUnits));
-          if (t !== orig) tn.nodeValue = t;
-        });
       }
-      // V40: patch page-home ⚡ Blinkit MTD cell (Sales by channel table)
+      // V43: page-home ⚡ Blinkit row — patch MTD=current month, Last month=previous month from Dcluttr
       const home = document.getElementById('page-home');
       if (home) {
-        const want2 = rupee(BLINKIT_RECONCILED['2026-11'].total_sales);
+        const pmb = prevMonthBounds(mb);
+        const curYM = mb.ym;
+        const prevYM = pmb.y + '-' + String(pmb.m).padStart(2,'0');
+        const curRec = BLINKIT_RECONCILED[curYM];
+        const prevRec = BLINKIT_RECONCILED[prevYM];
         home.querySelectorAll('table').forEach(t => {
           const hdrs = Array.from(t.querySelectorAll('thead th, thead td')).map(h=>h.textContent.trim());
           const mtdIdx = hdrs.indexOf('This month (MTD)');
-          if (mtdIdx < 0) return;
+          const lastMonthIdx = hdrs.indexOf('Last month');
+          const dailyAvgIdx = hdrs.indexOf('Daily avg (month)');
+          if (mtdIdx < 0 && lastMonthIdx < 0) return;
           Array.from(t.querySelectorAll('tbody tr')).forEach(tr => {
             const cells = Array.from(tr.querySelectorAll('td'));
             const label = cells[0]?.textContent?.trim() || '';
-            if (/Blinkit/i.test(label) && cells[mtdIdx] && /15[.,]?16/.test(cells[mtdIdx].textContent||'')) {
-              cells[mtdIdx].textContent = want2;
+            if (!/Blinkit/i.test(label)) return;
+            if (mtdIdx >= 0 && cells[mtdIdx] && curRec) {
+              cells[mtdIdx].textContent = rupee(curRec.total_sales);
+            }
+            if (lastMonthIdx >= 0 && cells[lastMonthIdx] && prevRec) {
+              cells[lastMonthIdx].textContent = rupee(prevRec.total_sales);
+            }
+            if (dailyAvgIdx >= 0 && cells[dailyAvgIdx] && curRec) {
+              const istNow = new Date(Date.now()+5.5*3600*1000);
+              const day = istNow.getUTCDate();
+              cells[dailyAvgIdx].textContent = rupee(Math.round(curRec.total_sales/Math.max(1,day)));
             }
           });
         });
       }
-      // V40: patch page-monthly Nov 2026 row — Blinkit col + recompute Total
+      // V43: page-monthly — patch every month row whose BLINKIT_RECONCILED has a value; recompute Total
       const mon = document.getElementById('page-monthly');
       if (mon) {
-        const newBlinkit = BLINKIT_RECONCILED['2026-11'].total_sales; // 1015136
+        const MONTH_LABEL_TO_YM = {Jan:'01',Feb:'02',Mar:'03',Apr:'04',May:'05',Jun:'06',Jul:'07',Aug:'08',Sep:'09',Oct:'10',Nov:'11',Dec:'12'};
         mon.querySelectorAll('table').forEach(t => {
           const hdrs = Array.from(t.querySelectorAll('thead th, thead td')).map(h=>h.textContent.trim());
           const blinkitIdx = hdrs.findIndex(h => /Blinkit/i.test(h));
@@ -1428,9 +1450,15 @@
           Array.from(t.querySelectorAll('tbody tr')).forEach(tr => {
             const cells = Array.from(tr.querySelectorAll('td'));
             const monthLbl = cells[0]?.textContent?.trim() || '';
-            if (!/Nov\s*2026/i.test(monthLbl)) return;
+            // Parse "Nov 2026" -> "2026-11"
+            const m = monthLbl.match(/([A-Z][a-z]{2})\s*(\d{4})/);
+            if (!m) return;
+            const ym = m[2] + '-' + (MONTH_LABEL_TO_YM[m[1]] || '');
+            const rec = BLINKIT_RECONCILED[ym];
+            if (!rec) return;
             const oldBlinkit = parseAmountLoose(cells[blinkitIdx]?.textContent);
-            if (!/15[.,]?16/.test(cells[blinkitIdx].textContent||'')) return;
+            const newBlinkit = rec.total_sales;
+            if (Math.abs(oldBlinkit - newBlinkit) < 100) return; // skip if already equal
             cells[blinkitIdx].textContent = rupee(newBlinkit);
             if (totalIdx >= 0 && cells[totalIdx]) {
               const oldTotal = parseAmountLoose(cells[totalIdx].textContent);
