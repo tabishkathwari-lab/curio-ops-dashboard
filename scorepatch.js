@@ -1,9 +1,9 @@
-/* scorepatch V59 - V58 polish: Top Cities half-donut fills full 180°, rounded segment caps, cleaner centered total */
+/* scorepatch V60 - V59 reorg: homepage Sales-by-Channel gets the donut; drop Top Cities from the Blinkit tile */
 (function(){
   const SB_URL = 'https://cikyevecsuamzndxfpir.supabase.co/rest/v1/';
   const SB_KEY = 'sb_publishable_GOTgzhOGd5ZEhwRFqJhDOQ_LEAmPkRH';
   const BLACKLIST = ['probe','AUDIT_v11','TEST_DIAGNOSTIC'];
-  const VERSION = 'V59';
+  const VERSION = 'V60';
 
   // V51: flag to mark our own DOM mutations so observer can skip them
   let __spSelfMutating = 0;
@@ -1621,9 +1621,139 @@
     await patchBlinkitSalesReconcile();
     await renderDcluttrLivePanel();
     await renderDcluttrHomepageTile();
+    await renderSalesChannelDonut();
     __installBlinkitReconcileObservers();
     __installSyncBtnSafetyNet();
     await patchScorecard();
+  }
+
+  // V60: donut chart attached to the homepage Sales-by-Channel table
+  async function renderSalesChannelDonut() {
+    try {
+      const home = document.getElementById('page-home');
+      if (!home) return;
+      // Find the Sales by Channel table
+      const channelTable = Array.from(home.querySelectorAll('table')).find(t => {
+        const hdrs = Array.from(t.querySelectorAll('thead th, thead td')).map(h => h.textContent.trim());
+        return hdrs.includes('Channel') && (hdrs.includes('This month (MTD)') || hdrs.includes('Last month'));
+      });
+      if (!channelTable) return;
+      const hdrs = Array.from(channelTable.querySelectorAll('thead th, thead td')).map(h => h.textContent.trim());
+      const mtdIdx = hdrs.indexOf('This month (MTD)');
+      const lastIdx = hdrs.indexOf('Last month');
+      const rows = Array.from(channelTable.querySelectorAll('tbody tr'))
+        .filter(tr => !/^Total/i.test(tr.children[0]?.textContent?.trim()||''));
+      const parseAmt = s => {
+        if (!s) return 0;
+        const m = String(s).replace(/[,\s₹]/g,'').match(/([\d.]+)\s*(Cr|L|K)?/i);
+        if (!m) return 0;
+        const n = parseFloat(m[1]); if (isNaN(n)) return 0;
+        if (/cr/i.test(m[2]||'')) return n*1e7;
+        if (/l/i.test(m[2]||'')) return n*1e5;
+        if (/k/i.test(m[2]||'')) return n*1e3;
+        return n;
+      };
+      // Prefer MTD if any channel has non-zero MTD, else Last month
+      const channels = rows.map(tr => {
+        const cells = Array.from(tr.querySelectorAll('td'));
+        const label = (cells[0]?.textContent||'').trim().replace(/^[⚡💎🛍️🏪📦🛒🐫]+\s*/,'').trim();
+        return {label, mtd: parseAmt(cells[mtdIdx]?.textContent), last: parseAmt(cells[lastIdx]?.textContent)};
+      });
+      const anyMtd = channels.some(c => c.mtd > 1000);
+      const useField = anyMtd ? 'mtd' : 'last';
+      const windowLabel = anyMtd ? 'This month (MTD)' : 'Last month';
+      const data = channels.map(c => ({label: c.label, value: c[useField]})).filter(c => c.value > 0).sort((a,b) => b.value - a.value);
+      if (data.length === 0) return;
+      const totalAll = data.reduce((s,c) => s + c.value, 0);
+      // Show top 5 channels (should be all of them since we have 5)
+      const topN = data.slice(0, 5);
+      const totalShown = topN.reduce((s,c) => s + c.value, 0);
+
+      const CHANNEL_COLORS = ['#7c5cff', '#f87171', '#fbbf24', '#ec4899', '#60a5fa'];
+      const fmtInr = v => v >= 1e7 ? '₹'+(v/1e7).toFixed(2)+'Cr' : v >= 1e5 ? '₹'+(v/1e5).toFixed(2)+'L' : v >= 1000 ? '₹'+(v/1000).toFixed(1)+'K' : '₹'+Math.round(v);
+
+      // Build donut panel
+      const panel = document.createElement('div');
+      panel.id = 'sp-channel-donut';
+      panel.style.cssText = 'margin:14px 0; padding:16px 18px; background:#fff; border:1px solid #e5e7eb; border-radius:8px; max-width:420px;';
+
+      let html = '';
+      html += '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">';
+      html += '<div style="display:flex; align-items:center; gap:8px;">';
+      html += '<div style="width:22px; height:22px; background:#fef08a; border-radius:4px; display:flex; align-items:center; justify-content:center; font-size:12px;">💰</div>';
+      html += '<div style="font-weight:600; font-size:15px; color:#111827;">Sales by Channel</div>';
+      html += '</div>';
+      html += '<div style="font-size:11px; color:#6b7280;">'+windowLabel+'</div>';
+      html += '</div>';
+
+      // Half-donut SVG with stroke-based rounded segments
+      const CW = 400, CH = 200;
+      const cx = CW/2, cy = CH - 30;
+      const outerR = 125, innerR = 85;
+      const midR = (outerR + innerR) / 2;
+      const strokeW = outerR - innerR;
+      const GAP_RAD = 0.035;
+
+      let arcSegments = '';
+      let angleStart = Math.PI;
+      topN.forEach((c, idx) => {
+        const span = (c.value / totalShown) * Math.PI;
+        const a1 = angleStart - GAP_RAD/2;
+        const a2 = angleStart - span + GAP_RAD/2;
+        const color = CHANNEL_COLORS[idx];
+        const x1 = cx + midR * Math.cos(a1);
+        const y1 = cy - midR * Math.sin(a1);
+        const x2 = cx + midR * Math.cos(a2);
+        const y2 = cy - midR * Math.sin(a2);
+        const d = 'M '+x1+' '+y1+' A '+midR+' '+midR+' 0 0 0 '+x2+' '+y2;
+        arcSegments += '<path d="'+d+'" stroke="'+color+'" stroke-width="'+strokeW+'" stroke-linecap="round" fill="none"/>';
+        angleStart -= span;
+      });
+
+      html += '<svg viewBox="0 0 '+CW+' '+CH+'" style="width:100%; max-width:420px; height:200px; display:block; margin:0 auto;" preserveAspectRatio="xMidYMax meet">';
+      html += arcSegments;
+      html += '<text x="'+cx+'" y="'+(cy - 36)+'" text-anchor="middle" font-size="13" fill="#9ca3af" font-weight="400">Total</text>';
+      html += '<text x="'+cx+'" y="'+(cy - 8)+'" text-anchor="middle" font-size="26" fill="#111827" font-weight="700" font-variant-numeric="tabular-nums">'+fmtInr(totalAll)+'</text>';
+      html += '</svg>';
+
+      // Legend
+      html += '<div style="display:flex; flex-direction:column; gap:10px; margin-top:12px;">';
+      topN.forEach((c, idx) => {
+        const pct = totalAll > 0 ? (c.value/totalAll*100) : 0;
+        html += '<div style="display:flex; align-items:center; justify-content:space-between; font-size:14px;">';
+        html += '<div style="display:flex; align-items:center; gap:10px;">';
+        html += '<span style="display:inline-block; width:10px; height:10px; background:'+CHANNEL_COLORS[idx]+'; border-radius:50%;"></span>';
+        html += '<span style="color:#111827;">'+c.label+'</span>';
+        html += '</div>';
+        html += '<div style="display:flex; align-items:center; gap:14px;">';
+        html += '<span style="font-weight:700; color:#111827; font-variant-numeric:tabular-nums;">'+fmtInr(c.value)+'</span>';
+        html += '<span style="background:#f3f4f6; color:#6b7280; padding:2px 8px; border-radius:4px; font-size:12px; font-weight:500; font-variant-numeric:tabular-nums; min-width:46px; text-align:center;">'+pct.toFixed(1)+'%</span>';
+        html += '</div>';
+        html += '</div>';
+      });
+      html += '</div>';
+
+      panel.innerHTML = html;
+
+      // Signature + idempotent injection
+      const sig = JSON.stringify({useField, data: topN.map(d => ({l:d.label, v:Math.round(d.value)})), total: Math.round(totalAll)});
+      const existing = document.getElementById('sp-channel-donut');
+      if (existing && existing.dataset.sp60Sig === sig) return;
+      panel.dataset.sp60Sig = sig;
+
+      __spSelfMutating++;
+      try {
+        // Insert right after the Sales-by-Channel table's container (closest card/section)
+        let container = channelTable.closest('.card, section, div');
+        while (container && container.parentElement !== home) container = container.parentElement;
+        if (existing) existing.replaceWith(panel);
+        else if (container) container.insertAdjacentElement('afterend', panel);
+        else channelTable.insertAdjacentElement('afterend', panel);
+      } finally {
+        setTimeout(() => { __spSelfMutating = Math.max(0, __spSelfMutating - 1); }, 500);
+      }
+      console.log('[sp'+VERSION+'] Sales-by-Channel donut rendered — '+topN.length+' channels, total '+fmtInr(totalAll));
+    } catch(e) { console.error('[sp'+VERSION+'] renderSalesChannelDonut err', e); }
   }
 
   // V50: Compact Blinkit Live tile on homepage with health signals
@@ -1701,12 +1831,11 @@
       }
       html += '</div>';
 
-      // V57: Top Cities section — bar chart on top, detail table below (Dcluttr-portal style)
-      const curHasCities = Array.isArray(city_cur_rows) && city_cur_rows.length > 0 && city_cur_rows.some(c => Number(c.sales_mrp||0) > 0);
-      const effectiveCities = curHasCities ? city_cur_rows : (Array.isArray(city_prev_rows) ? city_prev_rows : []);
-      const effectiveCityLabel = curHasCities ? mb.ym : prevYM;
+      // V60: Top Cities tile removed from homepage. Donut now goes on Sales-by-Channel section (see renderHomepageSalesChannelDonut)
+      const curHasCities = false; // disable the old Top Cities block
+      const effectiveCities = [];
+      const effectiveCityLabel = mb.ym;
       const prevByCity = {};
-      (Array.isArray(city_prev_rows) ? city_prev_rows : []).forEach(c => { prevByCity[c.city] = Number(c.sales_mrp||0); });
 
       if (effectiveCities.length > 0) {
         const sorted = effectiveCities.slice().sort((a,b) => Number(b.sales_mrp||0) - Number(a.sales_mrp||0));
