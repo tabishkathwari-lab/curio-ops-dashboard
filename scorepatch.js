@@ -1,9 +1,9 @@
-/* scorepatch V56 - V55 + merge legacy sales_blinkit (May-Jul '26) into Secondary chart as fallback for pre-Dcluttr months */
+/* scorepatch V57 - V56 + Dcluttr-style "Top cities" chart on homepage (graph top, detail table below) */
 (function(){
   const SB_URL = 'https://cikyevecsuamzndxfpir.supabase.co/rest/v1/';
   const SB_KEY = 'sb_publishable_GOTgzhOGd5ZEhwRFqJhDOQ_LEAmPkRH';
   const BLACKLIST = ['probe','AUDIT_v11','TEST_DIAGNOSTIC'];
-  const VERSION = 'V56';
+  const VERSION = 'V57';
 
   // V51: flag to mark our own DOM mutations so observer can skip them
   let __spSelfMutating = 0;
@@ -1636,11 +1636,14 @@
       const pmb = prevMonthBounds(mb);
       const prevYM = pmb.y + '-' + String(pmb.m).padStart(2,'0');
 
-      const [date_rows, sku_rows, ads_rows, wh_rows] = await Promise.all([
+      // V57: also fetch city data for current and prev month (current month may be sparse early in the month)
+      const [date_rows, sku_rows, ads_rows, wh_rows, city_cur_rows, city_prev_rows] = await Promise.all([
         fetch(SB_URL+'dcluttr_blinkit_date?select=date,sales_mrp,qty_sold,wt_osa_pct&order=date.desc&limit=90', {headers:hdrs}).then(r=>r.json()),
         fetch(SB_URL+'dcluttr_blinkit_sku?select=sales_mrp,avg_osa_pct,open_po_qty,product_name&month=eq.'+prevYM+'&order=sales_mrp.desc&limit=10', {headers:hdrs}).then(r=>r.json()),
         fetch(SB_URL+'dcluttr_blinkit_ads?select=*&order=month.desc&limit=2', {headers:hdrs}).then(r=>r.json()),
-        fetch(SB_URL+'dcluttr_blinkit_warehouse?select=*&order=snapshot_date.desc&limit=1', {headers:hdrs}).then(r=>r.json())
+        fetch(SB_URL+'dcluttr_blinkit_warehouse?select=*&order=snapshot_date.desc&limit=1', {headers:hdrs}).then(r=>r.json()),
+        fetch(SB_URL+'dcluttr_blinkit_city?select=city,sales_mrp,qty_sold,wt_osa_pct,ad_sov&month=eq.'+mb.ym+'&order=sales_mrp.desc&limit=12', {headers:hdrs}).then(r=>r.json()),
+        fetch(SB_URL+'dcluttr_blinkit_city?select=city,sales_mrp,qty_sold,wt_osa_pct,ad_sov&month=eq.'+prevYM+'&order=sales_mrp.desc&limit=12', {headers:hdrs}).then(r=>r.json())
       ]);
 
       // Compute signals
@@ -1698,12 +1701,84 @@
       }
       html += '</div>';
 
+      // V57: Top Cities section — bar chart on top, detail table below (Dcluttr-portal style)
+      const curHasCities = Array.isArray(city_cur_rows) && city_cur_rows.length > 0 && city_cur_rows.some(c => Number(c.sales_mrp||0) > 0);
+      const effectiveCities = curHasCities ? city_cur_rows : (Array.isArray(city_prev_rows) ? city_prev_rows : []);
+      const effectiveCityLabel = curHasCities ? mb.ym : prevYM;
+      const prevByCity = {};
+      (Array.isArray(city_prev_rows) ? city_prev_rows : []).forEach(c => { prevByCity[c.city] = Number(c.sales_mrp||0); });
+
+      if (effectiveCities.length > 0) {
+        const topN = effectiveCities.slice(0, 8);
+        const maxCity = Math.max(...topN.map(c => Number(c.sales_mrp||0)), 1);
+        const monthLabelFn = ym => { const m = String(ym).match(/^(\d{4})-(\d{2})$/); const months=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']; return m ? months[parseInt(m[2],10)-1]+" '"+m[1].slice(2) : ym; };
+
+        html += '<div style="padding:12px 14px; background:#f9fafb; border-top:1px solid #e5e7eb;">';
+        html += '<div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:10px;">';
+        html += '<div style="font-weight:600; font-size:12px; color:#111827;">Top cities · Blinkit</div>';
+        html += '<div style="font-size:11px; color:#6b7280;">'+monthLabelFn(effectiveCityLabel)+(curHasCities?'':' (last month — current month data pending)')+'</div>';
+        html += '</div>';
+
+        // SVG vertical bar chart on top
+        const W = 760, H = 180, PAD_L = 42, PAD_R = 12, PAD_T = 22, PAD_B = 48;
+        const bandW = (W - PAD_L - PAD_R) / Math.max(topN.length, 1);
+        const barW = Math.min(50, bandW * 0.62);
+        const yScale = v => H - PAD_B - (Math.max(0, v) / maxCity) * (H - PAD_T - PAD_B);
+
+        let svg = '<svg viewBox="0 0 '+W+' '+H+'" style="width:100%; height:'+H+'px; background:#fff; border:1px solid #e5e7eb; border-radius:4px;" preserveAspectRatio="none">';
+        for (let i = 0; i <= 3; i++) {
+          const y = PAD_T + (H - PAD_T - PAD_B) * (i/3);
+          const val = maxCity * (1 - i/3);
+          svg += '<line x1="'+PAD_L+'" y1="'+y+'" x2="'+(W-PAD_R)+'" y2="'+y+'" stroke="#f3f4f6" stroke-dasharray="2,3"/>';
+          svg += '<text x="'+(PAD_L-4)+'" y="'+(y+3)+'" text-anchor="end" font-size="9" fill="#9ca3af">'+fmtInr(val)+'</text>';
+        }
+        topN.forEach((c, idx) => {
+          const v = Number(c.sales_mrp||0);
+          const bandX = PAD_L + idx*bandW + bandW/2;
+          const bY = yScale(v);
+          const intensity = 0.42 + (0.58 * (1 - idx/Math.max(topN.length-1,1)));
+          const fill = 'rgba(37, 99, 235, '+intensity+')';
+          svg += '<rect x="'+(bandX - barW/2)+'" y="'+bY+'" width="'+barW+'" height="'+(H - PAD_B - bY)+'" fill="'+fill+'" rx="3"/>';
+          svg += '<text x="'+bandX+'" y="'+(bY - 4)+'" text-anchor="middle" font-size="10" fill="#111827" font-weight="700">'+fmtInr(v)+'</text>';
+          const cityName = String(c.city||'').replace(/\b\w/g, l => l.toUpperCase()).slice(0,14);
+          svg += '<text x="'+bandX+'" y="'+(H - PAD_B + 14)+'" text-anchor="middle" font-size="10" fill="#374151" font-weight="500">'+cityName+'</text>';
+          svg += '<text x="'+bandX+'" y="'+(H - PAD_B + 28)+'" text-anchor="middle" font-size="9" fill="#9ca3af">'+(c.qty_sold||0)+' units</text>';
+        });
+        svg += '</svg>';
+        html += svg;
+
+        // Detail table below the chart
+        html += '<table style="width:100%; border-collapse:collapse; font-size:11px; background:#fff; margin-top:8px; border:1px solid #e5e7eb; border-radius:4px; overflow:hidden;">';
+        html += '<thead style="background:#f3f4f6;"><tr>';
+        ['City','Sales','Units','OSA %','Paid SoV','MoM'].forEach((h,i) => html += '<th style="padding:5px 8px; text-align:'+(i===0?'left':'right')+'; border-bottom:1px solid #e5e7eb; font-weight:600; color:#6b7280; text-transform:uppercase; letter-spacing:0.03em; font-size:10px;">'+h+'</th>');
+        html += '</tr></thead><tbody>';
+        effectiveCities.forEach(c => {
+          const v = Number(c.sales_mrp||0);
+          const prev = prevByCity[c.city] || 0;
+          const momPct = (prev > 0 && v > 0 && curHasCities) ? ((v - prev) / prev * 100) : null;
+          const momArrow = momPct === null ? '—' : momPct >= 0 ? '▲' : '▼';
+          const momColor = momPct === null ? '#9ca3af' : momPct >= 0 ? '#16a34a' : '#dc2626';
+          const cityName = String(c.city||'').replace(/\b\w/g, l => l.toUpperCase());
+          html += '<tr>';
+          html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; font-weight:500;">'+cityName+'</td>';
+          html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right; font-variant-numeric:tabular-nums;">'+fmtInr(v)+'</td>';
+          html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right; font-variant-numeric:tabular-nums;">'+(c.qty_sold||0)+'</td>';
+          html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right; font-variant-numeric:tabular-nums;">'+(Number(c.wt_osa_pct||0)).toFixed(0)+'%</td>';
+          html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right; font-variant-numeric:tabular-nums;">'+(Number(c.ad_sov||0)*100).toFixed(1)+'%</td>';
+          html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right; color:'+momColor+'; font-weight:600;">'+momArrow+' '+(momPct===null?'':Math.abs(momPct).toFixed(0)+'%')+'</td>';
+          html += '</tr>';
+        });
+        html += '</tbody></table>';
+        html += '</div>';
+      }
+
       // V52: data signature short-circuit
       const sig = JSON.stringify({
         mtd: Math.round(cur.sales), units: cur.units, osa: curOsa ? Math.round(curOsa*10)/10 : null,
         doi: doi, wh: warehouse?.total_sellable_qty || null,
         osaAlerts, noPoAlerts,
-        roas: lastAd ? Math.round(Number(lastAd.roi||0)*100)/100 : null
+        roas: lastAd ? Math.round(Number(lastAd.roi||0)*100)/100 : null,
+        cities: (Array.isArray(effectiveCities)?effectiveCities:[]).map(c => ({c:c.city, s:Math.round(Number(c.sales_mrp||0))}))
       });
       const existingTile = document.getElementById('sp-dcluttr-home-tile');
       if (existingTile && existingTile.dataset.sp52Sig === sig) {
