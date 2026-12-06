@@ -1,9 +1,9 @@
-/* scorepatch V62 - V61 + Sales-by-Channel donut pulls directly from Supabase (DOM scrape missed Shopify) */
+/* scorepatch V63 - V62 + clean filled donut wedges (no rounded-cap blobs) */
 (function(){
   const SB_URL = 'https://cikyevecsuamzndxfpir.supabase.co/rest/v1/';
   const SB_KEY = 'sb_publishable_GOTgzhOGd5ZEhwRFqJhDOQ_LEAmPkRH';
   const BLACKLIST = ['probe','AUDIT_v11','TEST_DIAGNOSTIC'];
-  const VERSION = 'V62';
+  const VERSION = 'V63';
 
   // V51: flag to mark our own DOM mutations so observer can skip them
   let __spSelfMutating = 0;
@@ -1740,38 +1740,45 @@
       html += '<div style="font-size:11px; color:#6b7280;">'+windowLabel+'</div>';
       html += '</div>';
 
-      // Half-donut SVG with stroke-based rounded segments
-      const CW = 400, CH = 200;
-      const cx = CW/2, cy = CH - 30;
-      const outerR = 125, innerR = 85;
-      const midR = (outerR + innerR) / 2;
-      const strokeW = outerR - innerR;
-      const GAP_RAD = 0.035;
+      // V63: Clean filled half-donut segments (no blobs from rounded stroke caps)
+      const CW = 400, CH = 220;
+      const cx = CW/2, cy = CH - 18;
+      const outerR = 130, innerR = 90;
+      const GAP_RAD = 0.012; // tiny gap, applied as angle trim per segment
+
+      function donutWedge(a1, a2) {
+        // a1 > a2 (angle decreasing clockwise from left to right across the top)
+        const span = a1 - a2;
+        const largeArc = span > Math.PI ? 1 : 0;
+        const cos = Math.cos, sin = Math.sin;
+        const pO1x = cx + outerR*cos(a1), pO1y = cy - outerR*sin(a1);
+        const pO2x = cx + outerR*cos(a2), pO2y = cy - outerR*sin(a2);
+        const pI2x = cx + innerR*cos(a2), pI2y = cy - innerR*sin(a2);
+        const pI1x = cx + innerR*cos(a1), pI1y = cy - innerR*sin(a1);
+        return 'M '+pO1x.toFixed(2)+' '+pO1y.toFixed(2)
+             + ' A '+outerR+' '+outerR+' 0 '+largeArc+' 0 '+pO2x.toFixed(2)+' '+pO2y.toFixed(2)
+             + ' L '+pI2x.toFixed(2)+' '+pI2y.toFixed(2)
+             + ' A '+innerR+' '+innerR+' 0 '+largeArc+' 1 '+pI1x.toFixed(2)+' '+pI1y.toFixed(2)
+             + ' Z';
+      }
 
       let arcSegments = '';
       let angleStart = Math.PI;
-      const useGap = topN.length > 1; // skip the gap trim for single-segment donuts (ambiguity near π)
+      const useGap = topN.length > 1;
       topN.forEach((c, idx) => {
         const span = (c.value / totalShown) * Math.PI;
         const gap = useGap ? GAP_RAD/2 : 0;
         const a1 = angleStart - gap;
         const a2 = angleStart - span + gap;
         const color = CHANNEL_COLORS[idx];
-        const x1 = cx + midR * Math.cos(a1);
-        const y1 = cy - midR * Math.sin(a1);
-        const x2 = cx + midR * Math.cos(a2);
-        const y2 = cy - midR * Math.sin(a2);
-        // For arcs spanning > 90°, SVG needs largeArc=1 to disambiguate (prevents the "two blob" bug at ~100%)
-        const largeArc = (a1 - a2) > Math.PI/2 ? 1 : 0;
-        const d = 'M '+x1+' '+y1+' A '+midR+' '+midR+' 0 '+largeArc+' 0 '+x2+' '+y2;
-        arcSegments += '<path d="'+d+'" stroke="'+color+'" stroke-width="'+strokeW+'" stroke-linecap="round" fill="none"/>';
+        arcSegments += '<path d="'+donutWedge(a1, a2)+'" fill="'+color+'" stroke="#fff" stroke-width="0.5"/>';
         angleStart -= span;
       });
 
-      html += '<svg viewBox="0 0 '+CW+' '+CH+'" style="width:100%; max-width:420px; height:200px; display:block; margin:0 auto;" preserveAspectRatio="xMidYMax meet">';
+      html += '<svg viewBox="0 0 '+CW+' '+CH+'" style="width:100%; max-width:420px; height:220px; display:block; margin:0 auto;" preserveAspectRatio="xMidYMax meet">';
       html += arcSegments;
-      html += '<text x="'+cx+'" y="'+(cy - 36)+'" text-anchor="middle" font-size="13" fill="#9ca3af" font-weight="400">Total</text>';
-      html += '<text x="'+cx+'" y="'+(cy - 8)+'" text-anchor="middle" font-size="26" fill="#111827" font-weight="700" font-variant-numeric="tabular-nums">'+fmtInr(totalAll)+'</text>';
+      html += '<text x="'+cx+'" y="'+(cy - 42)+'" text-anchor="middle" font-size="12" fill="#9ca3af" font-weight="500" letter-spacing="0.5">TOTAL</text>';
+      html += '<text x="'+cx+'" y="'+(cy - 14)+'" text-anchor="middle" font-size="26" fill="#111827" font-weight="700" font-variant-numeric="tabular-nums">'+fmtInr(totalAll)+'</text>';
       html += '</svg>';
 
       // Legend
@@ -1796,8 +1803,8 @@
       // Signature + idempotent injection
       const sig = JSON.stringify({useField, data: topN.map(d => ({l:d.label, v:Math.round(d.value)})), total: Math.round(totalAll)});
       const existing = document.getElementById('sp-channel-donut');
-      if (existing && existing.dataset.sp60Sig === sig) return;
-      panel.dataset.sp60Sig = sig;
+      if (existing && existing.dataset.sp63Sig === sig) return;
+      panel.dataset.sp63Sig = sig;
 
       __spSelfMutating++;
       try {
