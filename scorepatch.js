@@ -1,9 +1,9 @@
-/* scorepatch V60 - V59 reorg: homepage Sales-by-Channel gets the donut; drop Top Cities from the Blinkit tile */
+/* scorepatch V61 - V60 + Sales-by-Channel donut defaults to Last Month when current month is single-channel-dominated */
 (function(){
   const SB_URL = 'https://cikyevecsuamzndxfpir.supabase.co/rest/v1/';
   const SB_KEY = 'sb_publishable_GOTgzhOGd5ZEhwRFqJhDOQ_LEAmPkRH';
   const BLACKLIST = ['probe','AUDIT_v11','TEST_DIAGNOSTIC'];
-  const VERSION = 'V60';
+  const VERSION = 'V61';
 
   // V51: flag to mark our own DOM mutations so observer can skip them
   let __spSelfMutating = 0;
@@ -1659,9 +1659,10 @@
         const label = (cells[0]?.textContent||'').trim().replace(/^[⚡💎🛍️🏪📦🛒🐫]+\s*/,'').trim();
         return {label, mtd: parseAmt(cells[mtdIdx]?.textContent), last: parseAmt(cells[lastIdx]?.textContent)};
       });
-      const anyMtd = channels.some(c => c.mtd > 1000);
-      const useField = anyMtd ? 'mtd' : 'last';
-      const windowLabel = anyMtd ? 'This month (MTD)' : 'Last month';
+      // V61: prefer Last Month if current month has <=1 channel active (data too sparse for a meaningful donut)
+      const mtdChannels = channels.filter(c => c.mtd > 1000).length;
+      const useField = mtdChannels >= 2 ? 'mtd' : 'last';
+      const windowLabel = useField === 'mtd' ? 'This month (MTD)' : 'Last month';
       const data = channels.map(c => ({label: c.label, value: c[useField]})).filter(c => c.value > 0).sort((a,b) => b.value - a.value);
       if (data.length === 0) return;
       const totalAll = data.reduce((s,c) => s + c.value, 0);
@@ -1696,16 +1697,20 @@
 
       let arcSegments = '';
       let angleStart = Math.PI;
+      const useGap = topN.length > 1; // skip the gap trim for single-segment donuts (ambiguity near π)
       topN.forEach((c, idx) => {
         const span = (c.value / totalShown) * Math.PI;
-        const a1 = angleStart - GAP_RAD/2;
-        const a2 = angleStart - span + GAP_RAD/2;
+        const gap = useGap ? GAP_RAD/2 : 0;
+        const a1 = angleStart - gap;
+        const a2 = angleStart - span + gap;
         const color = CHANNEL_COLORS[idx];
         const x1 = cx + midR * Math.cos(a1);
         const y1 = cy - midR * Math.sin(a1);
         const x2 = cx + midR * Math.cos(a2);
         const y2 = cy - midR * Math.sin(a2);
-        const d = 'M '+x1+' '+y1+' A '+midR+' '+midR+' 0 0 0 '+x2+' '+y2;
+        // For arcs spanning > 90°, SVG needs largeArc=1 to disambiguate (prevents the "two blob" bug at ~100%)
+        const largeArc = (a1 - a2) > Math.PI/2 ? 1 : 0;
+        const d = 'M '+x1+' '+y1+' A '+midR+' '+midR+' 0 '+largeArc+' 0 '+x2+' '+y2;
         arcSegments += '<path d="'+d+'" stroke="'+color+'" stroke-width="'+strokeW+'" stroke-linecap="round" fill="none"/>';
         angleStart -= span;
       });
