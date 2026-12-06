@@ -1,9 +1,9 @@
-/* scorepatch V58 - V57 but Top Cities as half-donut (matches Dcluttr Top Cities widget exactly) */
+/* scorepatch V59 - V58 polish: Top Cities half-donut fills full 180°, rounded segment caps, cleaner centered total */
 (function(){
   const SB_URL = 'https://cikyevecsuamzndxfpir.supabase.co/rest/v1/';
   const SB_KEY = 'sb_publishable_GOTgzhOGd5ZEhwRFqJhDOQ_LEAmPkRH';
   const BLACKLIST = ['probe','AUDIT_v11','TEST_DIAGNOSTIC'];
-  const VERSION = 'V58';
+  const VERSION = 'V59';
 
   // V51: flag to mark our own DOM mutations so observer can skip them
   let __spSelfMutating = 0;
@@ -1727,46 +1727,42 @@
         html += '<div style="font-size:11px; color:#6b7280;">'+monthLabelFn(effectiveCityLabel)+(curHasCities?'':' · last mo.')+'</div>';
         html += '</div>';
 
-        // Half-donut SVG
-        const CW = 400, CH = 180;
-        const cx = CW/2, cy = CH - 20;
-        const outerR = 120, innerR = 85;
+        // Half-donut SVG — stroke-based arcs with rounded caps (Dcluttr style)
+        const CW = 420, CH = 200;
+        const cx = CW/2, cy = CH - 30;
+        const outerR = 125, innerR = 85;
+        const midR = (outerR + innerR) / 2;
+        const strokeW = outerR - innerR;
         const totalTop4 = top4.reduce((s,c) => s + Number(c.sales_mrp||0), 0);
+        const GAP_RAD = 0.035; // ~2° gap between segments
 
-        // Each segment occupies an angular span proportional to its share of totalAll (so arc may not fill the semicircle — mirrors Dcluttr)
+        // Normalize segments to fill the full 180°, in proportion to top-4 values
         let arcSegments = '';
-        let angleStart = Math.PI; // 180° = left point
+        let angleStart = Math.PI;
         top4.forEach((c, idx) => {
           const v = Number(c.sales_mrp||0);
-          const span = (v / totalAll) * Math.PI; // proportional to grand total, so arc is partial
-          const angleEnd = angleStart - span;
+          const span = (v / totalTop4) * Math.PI;
+          // Trim half the gap from each end so there's visible breathing room between neighbors
+          const a1 = angleStart - GAP_RAD/2;
+          const a2 = angleStart - span + GAP_RAD/2;
           const color = CITY_COLORS[idx];
 
-          const x1Out = cx + outerR * Math.cos(angleStart);
-          const y1Out = cy - outerR * Math.sin(angleStart);
-          const x2Out = cx + outerR * Math.cos(angleEnd);
-          const y2Out = cy - outerR * Math.sin(angleEnd);
-          const x1In = cx + innerR * Math.cos(angleStart);
-          const y1In = cy - innerR * Math.sin(angleStart);
-          const x2In = cx + innerR * Math.cos(angleEnd);
-          const y2In = cy - innerR * Math.sin(angleEnd);
-          const largeArc = span > Math.PI ? 1 : 0;
+          const x1 = cx + midR * Math.cos(a1);
+          const y1 = cy - midR * Math.sin(a1);
+          const x2 = cx + midR * Math.cos(a2);
+          const y2 = cy - midR * Math.sin(a2);
+          const largeArc = (a1 - a2) > Math.PI ? 1 : 0;
 
-          // Path: outer arc (clockwise in screen coords means sweepFlag=0 for top semicircle)
-          const d = 'M '+x1Out+' '+y1Out
-            + ' A '+outerR+' '+outerR+' 0 '+largeArc+' 0 '+x2Out+' '+y2Out
-            + ' L '+x2In+' '+y2In
-            + ' A '+innerR+' '+innerR+' 0 '+largeArc+' 1 '+x1In+' '+y1In
-            + ' Z';
-          arcSegments += '<path d="'+d+'" fill="'+color+'"/>';
-          angleStart = angleEnd;
+          const d = 'M '+x1+' '+y1+' A '+midR+' '+midR+' 0 '+largeArc+' 0 '+x2+' '+y2;
+          arcSegments += '<path d="'+d+'" stroke="'+color+'" stroke-width="'+strokeW+'" stroke-linecap="round" fill="none"/>';
+          angleStart -= span;
         });
 
-        let svg = '<svg viewBox="0 0 '+CW+' '+CH+'" style="width:100%; max-width:420px; height:180px; display:block; margin:0 auto;" preserveAspectRatio="xMidYMax meet">';
+        let svg = '<svg viewBox="0 0 '+CW+' '+CH+'" style="width:100%; max-width:440px; height:200px; display:block; margin:0 auto;" preserveAspectRatio="xMidYMax meet">';
         svg += arcSegments;
-        // Center labels — Total above the arc baseline
-        svg += '<text x="'+cx+'" y="'+(cy - 32)+'" text-anchor="middle" font-size="14" fill="#6b7280" font-weight="400">Total</text>';
-        svg += '<text x="'+cx+'" y="'+(cy - 4)+'" text-anchor="middle" font-size="26" fill="#111827" font-weight="700" font-variant-numeric="tabular-nums">'+fmtInr(totalAll)+'</text>';
+        // Center labels inside the arc
+        svg += '<text x="'+cx+'" y="'+(cy - 36)+'" text-anchor="middle" font-size="13" fill="#9ca3af" font-weight="400">Total</text>';
+        svg += '<text x="'+cx+'" y="'+(cy - 8)+'" text-anchor="middle" font-size="28" fill="#111827" font-weight="700" font-variant-numeric="tabular-nums">₹ '+(totalAll >= 100000 ? (totalAll/100000).toFixed(2)+'L' : totalAll >= 1000 ? (totalAll/1000).toFixed(1)+'K' : totalAll)+'</text>';
         svg += '</svg>';
         html += svg;
 
