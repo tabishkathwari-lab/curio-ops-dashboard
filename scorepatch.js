@@ -1,9 +1,9 @@
-/* scorepatch V57 - V56 + Dcluttr-style "Top cities" chart on homepage (graph top, detail table below) */
+/* scorepatch V58 - V57 but Top Cities as half-donut (matches Dcluttr Top Cities widget exactly) */
 (function(){
   const SB_URL = 'https://cikyevecsuamzndxfpir.supabase.co/rest/v1/';
   const SB_KEY = 'sb_publishable_GOTgzhOGd5ZEhwRFqJhDOQ_LEAmPkRH';
   const BLACKLIST = ['probe','AUDIT_v11','TEST_DIAGNOSTIC'];
-  const VERSION = 'V57';
+  const VERSION = 'V58';
 
   // V51: flag to mark our own DOM mutations so observer can skip them
   let __spSelfMutating = 0;
@@ -1709,66 +1709,85 @@
       (Array.isArray(city_prev_rows) ? city_prev_rows : []).forEach(c => { prevByCity[c.city] = Number(c.sales_mrp||0); });
 
       if (effectiveCities.length > 0) {
-        const topN = effectiveCities.slice(0, 8);
-        const maxCity = Math.max(...topN.map(c => Number(c.sales_mrp||0)), 1);
+        const sorted = effectiveCities.slice().sort((a,b) => Number(b.sales_mrp||0) - Number(a.sales_mrp||0));
+        const totalAll = sorted.reduce((s,c) => s + Number(c.sales_mrp||0), 0);
+        const top4 = sorted.slice(0, 4);
         const monthLabelFn = ym => { const m = String(ym).match(/^(\d{4})-(\d{2})$/); const months=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']; return m ? months[parseInt(m[2],10)-1]+" '"+m[1].slice(2) : ym; };
 
-        html += '<div style="padding:12px 14px; background:#f9fafb; border-top:1px solid #e5e7eb;">';
-        html += '<div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:10px;">';
-        html += '<div style="font-weight:600; font-size:12px; color:#111827;">Top cities · Blinkit</div>';
-        html += '<div style="font-size:11px; color:#6b7280;">'+monthLabelFn(effectiveCityLabel)+(curHasCities?'':' (last month — current month data pending)')+'</div>';
+        // Dcluttr brand colors (match screenshot)
+        const CITY_COLORS = ['#7c5cff', '#f87171', '#fbbf24', '#ec4899'];
+
+        html += '<div style="padding:16px 18px; background:#fff; border-top:1px solid #e5e7eb; border-radius:0 0 6px 6px;">';
+        // Title row
+        html += '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">';
+        html += '<div style="display:flex; align-items:center; gap:8px;">';
+        html += '<div style="width:22px; height:22px; background:#fef08a; border-radius:4px; display:flex; align-items:center; justify-content:center; font-size:10px; font-weight:700; color:#111;">⚡</div>';
+        html += '<div style="font-weight:600; font-size:15px; color:#111827;">Top Cities</div>';
+        html += '</div>';
+        html += '<div style="font-size:11px; color:#6b7280;">'+monthLabelFn(effectiveCityLabel)+(curHasCities?'':' · last mo.')+'</div>';
         html += '</div>';
 
-        // SVG vertical bar chart on top
-        const W = 760, H = 180, PAD_L = 42, PAD_R = 12, PAD_T = 22, PAD_B = 48;
-        const bandW = (W - PAD_L - PAD_R) / Math.max(topN.length, 1);
-        const barW = Math.min(50, bandW * 0.62);
-        const yScale = v => H - PAD_B - (Math.max(0, v) / maxCity) * (H - PAD_T - PAD_B);
+        // Half-donut SVG
+        const CW = 400, CH = 180;
+        const cx = CW/2, cy = CH - 20;
+        const outerR = 120, innerR = 85;
+        const totalTop4 = top4.reduce((s,c) => s + Number(c.sales_mrp||0), 0);
 
-        let svg = '<svg viewBox="0 0 '+W+' '+H+'" style="width:100%; height:'+H+'px; background:#fff; border:1px solid #e5e7eb; border-radius:4px;" preserveAspectRatio="none">';
-        for (let i = 0; i <= 3; i++) {
-          const y = PAD_T + (H - PAD_T - PAD_B) * (i/3);
-          const val = maxCity * (1 - i/3);
-          svg += '<line x1="'+PAD_L+'" y1="'+y+'" x2="'+(W-PAD_R)+'" y2="'+y+'" stroke="#f3f4f6" stroke-dasharray="2,3"/>';
-          svg += '<text x="'+(PAD_L-4)+'" y="'+(y+3)+'" text-anchor="end" font-size="9" fill="#9ca3af">'+fmtInr(val)+'</text>';
-        }
-        topN.forEach((c, idx) => {
+        // Each segment occupies an angular span proportional to its share of totalAll (so arc may not fill the semicircle — mirrors Dcluttr)
+        let arcSegments = '';
+        let angleStart = Math.PI; // 180° = left point
+        top4.forEach((c, idx) => {
           const v = Number(c.sales_mrp||0);
-          const bandX = PAD_L + idx*bandW + bandW/2;
-          const bY = yScale(v);
-          const intensity = 0.42 + (0.58 * (1 - idx/Math.max(topN.length-1,1)));
-          const fill = 'rgba(37, 99, 235, '+intensity+')';
-          svg += '<rect x="'+(bandX - barW/2)+'" y="'+bY+'" width="'+barW+'" height="'+(H - PAD_B - bY)+'" fill="'+fill+'" rx="3"/>';
-          svg += '<text x="'+bandX+'" y="'+(bY - 4)+'" text-anchor="middle" font-size="10" fill="#111827" font-weight="700">'+fmtInr(v)+'</text>';
-          const cityName = String(c.city||'').replace(/\b\w/g, l => l.toUpperCase()).slice(0,14);
-          svg += '<text x="'+bandX+'" y="'+(H - PAD_B + 14)+'" text-anchor="middle" font-size="10" fill="#374151" font-weight="500">'+cityName+'</text>';
-          svg += '<text x="'+bandX+'" y="'+(H - PAD_B + 28)+'" text-anchor="middle" font-size="9" fill="#9ca3af">'+(c.qty_sold||0)+' units</text>';
+          const span = (v / totalAll) * Math.PI; // proportional to grand total, so arc is partial
+          const angleEnd = angleStart - span;
+          const color = CITY_COLORS[idx];
+
+          const x1Out = cx + outerR * Math.cos(angleStart);
+          const y1Out = cy - outerR * Math.sin(angleStart);
+          const x2Out = cx + outerR * Math.cos(angleEnd);
+          const y2Out = cy - outerR * Math.sin(angleEnd);
+          const x1In = cx + innerR * Math.cos(angleStart);
+          const y1In = cy - innerR * Math.sin(angleStart);
+          const x2In = cx + innerR * Math.cos(angleEnd);
+          const y2In = cy - innerR * Math.sin(angleEnd);
+          const largeArc = span > Math.PI ? 1 : 0;
+
+          // Path: outer arc (clockwise in screen coords means sweepFlag=0 for top semicircle)
+          const d = 'M '+x1Out+' '+y1Out
+            + ' A '+outerR+' '+outerR+' 0 '+largeArc+' 0 '+x2Out+' '+y2Out
+            + ' L '+x2In+' '+y2In
+            + ' A '+innerR+' '+innerR+' 0 '+largeArc+' 1 '+x1In+' '+y1In
+            + ' Z';
+          arcSegments += '<path d="'+d+'" fill="'+color+'"/>';
+          angleStart = angleEnd;
         });
+
+        let svg = '<svg viewBox="0 0 '+CW+' '+CH+'" style="width:100%; max-width:420px; height:180px; display:block; margin:0 auto;" preserveAspectRatio="xMidYMax meet">';
+        svg += arcSegments;
+        // Center labels — Total above the arc baseline
+        svg += '<text x="'+cx+'" y="'+(cy - 32)+'" text-anchor="middle" font-size="14" fill="#6b7280" font-weight="400">Total</text>';
+        svg += '<text x="'+cx+'" y="'+(cy - 4)+'" text-anchor="middle" font-size="26" fill="#111827" font-weight="700" font-variant-numeric="tabular-nums">'+fmtInr(totalAll)+'</text>';
         svg += '</svg>';
         html += svg;
 
-        // Detail table below the chart
-        html += '<table style="width:100%; border-collapse:collapse; font-size:11px; background:#fff; margin-top:8px; border:1px solid #e5e7eb; border-radius:4px; overflow:hidden;">';
-        html += '<thead style="background:#f3f4f6;"><tr>';
-        ['City','Sales','Units','OSA %','Paid SoV','MoM'].forEach((h,i) => html += '<th style="padding:5px 8px; text-align:'+(i===0?'left':'right')+'; border-bottom:1px solid #e5e7eb; font-weight:600; color:#6b7280; text-transform:uppercase; letter-spacing:0.03em; font-size:10px;">'+h+'</th>');
-        html += '</tr></thead><tbody>';
-        effectiveCities.forEach(c => {
+        // Legend below the arc
+        html += '<div style="display:flex; flex-direction:column; gap:10px; margin-top:12px;">';
+        top4.forEach((c, idx) => {
           const v = Number(c.sales_mrp||0);
-          const prev = prevByCity[c.city] || 0;
-          const momPct = (prev > 0 && v > 0 && curHasCities) ? ((v - prev) / prev * 100) : null;
-          const momArrow = momPct === null ? '—' : momPct >= 0 ? '▲' : '▼';
-          const momColor = momPct === null ? '#9ca3af' : momPct >= 0 ? '#16a34a' : '#dc2626';
-          const cityName = String(c.city||'').replace(/\b\w/g, l => l.toUpperCase());
-          html += '<tr>';
-          html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; font-weight:500;">'+cityName+'</td>';
-          html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right; font-variant-numeric:tabular-nums;">'+fmtInr(v)+'</td>';
-          html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right; font-variant-numeric:tabular-nums;">'+(c.qty_sold||0)+'</td>';
-          html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right; font-variant-numeric:tabular-nums;">'+(Number(c.wt_osa_pct||0)).toFixed(0)+'%</td>';
-          html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right; font-variant-numeric:tabular-nums;">'+(Number(c.ad_sov||0)*100).toFixed(1)+'%</td>';
-          html += '<td style="padding:5px 8px; border-bottom:1px solid #f3f4f6; text-align:right; color:'+momColor+'; font-weight:600;">'+momArrow+' '+(momPct===null?'':Math.abs(momPct).toFixed(0)+'%')+'</td>';
-          html += '</tr>';
+          const pct = totalAll > 0 ? (v/totalAll*100) : 0;
+          const cityLabel = String(c.city||'');
+          html += '<div style="display:flex; align-items:center; justify-content:space-between; font-size:14px;">';
+          html += '<div style="display:flex; align-items:center; gap:10px;">';
+          html += '<span style="display:inline-block; width:10px; height:10px; background:'+CITY_COLORS[idx]+'; border-radius:50%;"></span>';
+          html += '<span style="color:#111827;">'+cityLabel+'</span>';
+          html += '</div>';
+          html += '<div style="display:flex; align-items:center; gap:14px;">';
+          html += '<span style="font-weight:700; color:#111827; font-variant-numeric:tabular-nums;">'+fmtInr(v)+'</span>';
+          html += '<span style="background:#f3f4f6; color:#6b7280; padding:2px 8px; border-radius:4px; font-size:12px; font-weight:500; font-variant-numeric:tabular-nums; min-width:44px; text-align:center;">'+pct.toFixed(1)+'%</span>';
+          html += '</div>';
+          html += '</div>';
         });
-        html += '</tbody></table>';
+        html += '</div>';
         html += '</div>';
       }
 
