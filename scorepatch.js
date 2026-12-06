@@ -1,9 +1,9 @@
-/* scorepatch V63 - V62 + clean filled donut wedges (no rounded-cap blobs) */
+/* scorepatch V64 - V63 + fix donut arc sweep flags (over the top, not under) */
 (function(){
   const SB_URL = 'https://cikyevecsuamzndxfpir.supabase.co/rest/v1/';
   const SB_KEY = 'sb_publishable_GOTgzhOGd5ZEhwRFqJhDOQ_LEAmPkRH';
   const BLACKLIST = ['probe','AUDIT_v11','TEST_DIAGNOSTIC'];
-  const VERSION = 'V63';
+  const VERSION = 'V64';
 
   // V51: flag to mark our own DOM mutations so observer can skip them
   let __spSelfMutating = 0;
@@ -1755,10 +1755,11 @@
         const pO2x = cx + outerR*cos(a2), pO2y = cy - outerR*sin(a2);
         const pI2x = cx + innerR*cos(a2), pI2y = cy - innerR*sin(a2);
         const pI1x = cx + innerR*cos(a1), pI1y = cy - innerR*sin(a1);
+        // In SVG (Y-down), sweep=1 traces the short arc OVER the top (clockwise on screen) for our half-donut.
         return 'M '+pO1x.toFixed(2)+' '+pO1y.toFixed(2)
-             + ' A '+outerR+' '+outerR+' 0 '+largeArc+' 0 '+pO2x.toFixed(2)+' '+pO2y.toFixed(2)
+             + ' A '+outerR+' '+outerR+' 0 '+largeArc+' 1 '+pO2x.toFixed(2)+' '+pO2y.toFixed(2)
              + ' L '+pI2x.toFixed(2)+' '+pI2y.toFixed(2)
-             + ' A '+innerR+' '+innerR+' 0 '+largeArc+' 1 '+pI1x.toFixed(2)+' '+pI1y.toFixed(2)
+             + ' A '+innerR+' '+innerR+' 0 '+largeArc+' 0 '+pI1x.toFixed(2)+' '+pI1y.toFixed(2)
              + ' Z';
       }
 
@@ -1803,8 +1804,8 @@
       // Signature + idempotent injection
       const sig = JSON.stringify({useField, data: topN.map(d => ({l:d.label, v:Math.round(d.value)})), total: Math.round(totalAll)});
       const existing = document.getElementById('sp-channel-donut');
-      if (existing && existing.dataset.sp63Sig === sig) return;
-      panel.dataset.sp63Sig = sig;
+      if (existing && existing.dataset.sp64Sig === sig) return;
+      panel.dataset.sp64Sig = sig;
 
       __spSelfMutating++;
       try {
