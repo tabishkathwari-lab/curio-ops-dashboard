@@ -1,9 +1,9 @@
-/* scorepatch V61 - V60 + Sales-by-Channel donut defaults to Last Month when current month is single-channel-dominated */
+/* scorepatch V62 - V61 + Sales-by-Channel donut pulls directly from Supabase (DOM scrape missed Shopify) */
 (function(){
   const SB_URL = 'https://cikyevecsuamzndxfpir.supabase.co/rest/v1/';
   const SB_KEY = 'sb_publishable_GOTgzhOGd5ZEhwRFqJhDOQ_LEAmPkRH';
   const BLACKLIST = ['probe','AUDIT_v11','TEST_DIAGNOSTIC'];
-  const VERSION = 'V61';
+  const VERSION = 'V62';
 
   // V51: flag to mark our own DOM mutations so observer can skip them
   let __spSelfMutating = 0;
@@ -1627,39 +1627,91 @@
     await patchScorecard();
   }
 
-  // V60: donut chart attached to the homepage Sales-by-Channel table
+  // V62: donut chart attached to the homepage Sales-by-Channel table — reads from Supabase directly
   async function renderSalesChannelDonut() {
     try {
       const home = document.getElementById('page-home');
       if (!home) return;
-      // Find the Sales by Channel table
       const channelTable = Array.from(home.querySelectorAll('table')).find(t => {
         const hdrs = Array.from(t.querySelectorAll('thead th, thead td')).map(h => h.textContent.trim());
         return hdrs.includes('Channel') && (hdrs.includes('This month (MTD)') || hdrs.includes('Last month'));
       });
       if (!channelTable) return;
-      const hdrs = Array.from(channelTable.querySelectorAll('thead th, thead td')).map(h => h.textContent.trim());
-      const mtdIdx = hdrs.indexOf('This month (MTD)');
-      const lastIdx = hdrs.indexOf('Last month');
-      const rows = Array.from(channelTable.querySelectorAll('tbody tr'))
-        .filter(tr => !/^Total/i.test(tr.children[0]?.textContent?.trim()||''));
-      const parseAmt = s => {
-        if (!s) return 0;
-        const m = String(s).replace(/[,\s₹]/g,'').match(/([\d.]+)\s*(Cr|L|K)?/i);
-        if (!m) return 0;
-        const n = parseFloat(m[1]); if (isNaN(n)) return 0;
-        if (/cr/i.test(m[2]||'')) return n*1e7;
-        if (/l/i.test(m[2]||'')) return n*1e5;
-        if (/k/i.test(m[2]||'')) return n*1e3;
-        return n;
+
+      // Determine current & prev month bounds
+      const mb = monthBounds();
+      const pmb = prevMonthBounds(mb);
+      const monthRange = m => {
+        const first = m.y+'-'+String(m.m).padStart(2,'0')+'-01';
+        const nY = m.m===12?m.y+1:m.y, nM = m.m===12?1:m.m+1;
+        const nextFirst = nY+'-'+String(nM).padStart(2,'0')+'-01';
+        return {gte: first, lt: nextFirst, ym: m.y+'-'+String(m.m).padStart(2,'0')};
       };
-      // Prefer MTD if any channel has non-zero MTD, else Last month
-      const channels = rows.map(tr => {
-        const cells = Array.from(tr.querySelectorAll('td'));
-        const label = (cells[0]?.textContent||'').trim().replace(/^[⚡💎🛍️🏪📦🛒🐫]+\s*/,'').trim();
-        return {label, mtd: parseAmt(cells[mtdIdx]?.textContent), last: parseAmt(cells[lastIdx]?.textContent)};
-      });
-      // V61: prefer Last Month if current month has <=1 channel active (data too sparse for a meaningful donut)
+      const curR = monthRange(mb);
+      const prevR = monthRange(pmb);
+
+      const hdr = {apikey: SB_KEY, Authorization: 'Bearer '+SB_KEY};
+      const paginate = async (url) => {
+        let all = [], off = 0;
+        for (let i = 0; i < 10; i++) {
+          const r = await fetch(url + '&limit=1000&offset='+off, {headers:hdr});
+          const b = await r.json();
+          if (!Array.isArray(b) || b.length === 0) break;
+          all = all.concat(b);
+          if (b.length < 1000) break;
+          off += 1000;
+        }
+        return all;
+      };
+
+      // Fetch all sources for both current + previous month
+      const [mtCustR, b2bCustR, shopCur, shopPrev, invCur, invPrev, amzMonthly] = await Promise.all([
+        fetch(SB_URL+'mt_customers?select=customer_name', {headers:hdr}).then(r=>r.json()).catch(()=>[]),
+        fetch(SB_URL+'b2b_customers?select=customer_name', {headers:hdr}).then(r=>r.json()).catch(()=>[]),
+        paginate(SB_URL+'sales_shopify?select=total&order_date=gte.'+curR.gte+'&order_date=lt.'+curR.lt),
+        paginate(SB_URL+'sales_shopify?select=total&order_date=gte.'+prevR.gte+'&order_date=lt.'+prevR.lt),
+        paginate(SB_URL+'zoho_invoices?select=customer_name,total&date=gte.'+curR.gte+'&date=lt.'+curR.lt),
+        paginate(SB_URL+'zoho_invoices?select=customer_name,total&date=gte.'+prevR.gte+'&date=lt.'+prevR.lt),
+        fetch(SB_URL+'amazon_monthly?select=month,ordered_product_sales&order=month.desc&limit=12', {headers:hdr}).then(r=>r.json()).catch(()=>[])
+      ]);
+
+      const mtNames = new Set((Array.isArray(mtCustR)?mtCustR:[]).map(c => (c.customer_name||'').toUpperCase().trim()));
+      const b2bNames = new Set((Array.isArray(b2bCustR)?b2bCustR:[]).map(c => (c.customer_name||'').toUpperCase().trim()));
+      const BLINKIT_NAME = 'BLINK COMMERCE PRIVATE LIMITED (MH)';
+      const sum = (arr, col='total') => arr.reduce((s,r) => s + Number(r[col]||0), 0);
+
+      // Blinkit: from BLINKIT_RECONCILED (Dcluttr-sourced)
+      const blinkitCur = (BLINKIT_RECONCILED[curR.ym] || {}).total_sales || 0;
+      const blinkitPrev = (BLINKIT_RECONCILED[prevR.ym] || {}).total_sales || 0;
+      // Shopify: sum direct
+      const shopifyCur = sum(shopCur);
+      const shopifyPrev = sum(shopPrev);
+      // MT: Zoho invoices to MT customers (exclude Blinkit)
+      const mtCur = sum((invCur||[]).filter(i => mtNames.has((i.customer_name||'').toUpperCase().trim())));
+      const mtPrev = sum((invPrev||[]).filter(i => mtNames.has((i.customer_name||'').toUpperCase().trim())));
+      // B2B: Zoho invoices to B2B customers (exclude Blinkit + MT)
+      const b2bCur = sum((invCur||[]).filter(i => {
+        const n = (i.customer_name||'').toUpperCase().trim();
+        return b2bNames.has(n) || (!mtNames.has(n) && n !== BLINKIT_NAME.toUpperCase() && n.length > 0);
+      }));
+      // Actually be conservative: strict B2B = only explicit b2b_customers list
+      const b2bCurStrict = sum((invCur||[]).filter(i => b2bNames.has((i.customer_name||'').toUpperCase().trim())));
+      const b2bPrevStrict = sum((invPrev||[]).filter(i => b2bNames.has((i.customer_name||'').toUpperCase().trim())));
+      // Amazon: from amazon_monthly
+      const amzRow = (Array.isArray(amzMonthly)?amzMonthly:[]).find(r => String(r.month||'').startsWith(curR.ym));
+      const amzPrevRow = (Array.isArray(amzMonthly)?amzMonthly:[]).find(r => String(r.month||'').startsWith(prevR.ym));
+      const amzCur = Number(amzRow?.ordered_product_sales || 0);
+      const amzPrev = Number(amzPrevRow?.ordered_product_sales || 0);
+
+      const channels = [
+        {label: 'Blinkit', mtd: blinkitCur, last: blinkitPrev},
+        {label: 'Amazon', mtd: amzCur, last: amzPrev},
+        {label: 'Shopify', mtd: shopifyCur, last: shopifyPrev},
+        {label: 'Modern Trade', mtd: mtCur, last: mtPrev},
+        {label: 'B2B', mtd: b2bCurStrict, last: b2bPrevStrict}
+      ];
+
+      // Prefer Last Month if current has <=1 channel with meaningful data
       const mtdChannels = channels.filter(c => c.mtd > 1000).length;
       const useField = mtdChannels >= 2 ? 'mtd' : 'last';
       const windowLabel = useField === 'mtd' ? 'This month (MTD)' : 'Last month';
