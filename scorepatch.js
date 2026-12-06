@@ -1711,9 +1711,10 @@
         {label: 'B2B', mtd: b2bCurStrict, last: b2bPrevStrict}
       ];
 
-      // Prefer Last Month if current has <=1 channel with meaningful data
+      // Prefer whichever window has MORE channels represented (richer picture). Ties go to MTD.
       const mtdChannels = channels.filter(c => c.mtd > 1000).length;
-      const useField = mtdChannels >= 2 ? 'mtd' : 'last';
+      const lastChannels = channels.filter(c => c.last > 1000).length;
+      const useField = mtdChannels >= lastChannels ? 'mtd' : 'last';
       const windowLabel = useField === 'mtd' ? 'This month (MTD)' : 'Last month';
       const data = channels.map(c => ({label: c.label, value: c[useField]})).filter(c => c.value > 0).sort((a,b) => b.value - a.value);
       if (data.length === 0) return;
