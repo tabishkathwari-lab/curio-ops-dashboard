@@ -1,9 +1,9 @@
-/* scorepatch V66 - V65 + third donut for FYTD (Indian FY Apr-Mar) */
+/* scorepatch V67 - split Sales by Channel into Primary (Zoho-invoiced sell-in) + Secondary (consumer offtake), 3 windows each */
 (function(){
   const SB_URL = 'https://cikyevecsuamzndxfpir.supabase.co/rest/v1/';
   const SB_KEY = 'sb_publishable_GOTgzhOGd5ZEhwRFqJhDOQ_LEAmPkRH';
   const BLACKLIST = ['probe','AUDIT_v11','TEST_DIAGNOSTIC'];
-  const VERSION = 'V66';
+  const VERSION = 'V67';
 
   // V51: flag to mark our own DOM mutations so observer can skip them
   let __spSelfMutating = 0;
@@ -1697,50 +1697,67 @@
       const BLINKIT_NAME = 'BLINK COMMERCE PRIVATE LIMITED (MH)';
       const sum = (arr, col='total') => arr.reduce((s,r) => s + Number(r[col]||0), 0);
 
-      // Blinkit: from BLINKIT_RECONCILED (Dcluttr-sourced)
-      const blinkitCur = (BLINKIT_RECONCILED[curR.ym] || {}).total_sales || 0;
-      const blinkitPrev = (BLINKIT_RECONCILED[prevR.ym] || {}).total_sales || 0;
-      const blinkitFy = fyMonths.reduce((s, ym) => s + ((BLINKIT_RECONCILED[ym] || {}).total_sales || 0), 0);
-      // Shopify: sum direct
-      const shopifyCur = sum(shopCur);
-      const shopifyPrev = sum(shopPrev);
-      const shopifyFy = sum(shopFy);
-      // MT: Zoho invoices to MT customers (exclude Blinkit)
-      const mtCur = sum((invCur||[]).filter(i => mtNames.has((i.customer_name||'').toUpperCase().trim())));
-      const mtPrev = sum((invPrev||[]).filter(i => mtNames.has((i.customer_name||'').toUpperCase().trim())));
-      const mtFy = sum((invFy||[]).filter(i => mtNames.has((i.customer_name||'').toUpperCase().trim())));
-      // B2B: Zoho invoices to B2B customers (exclude Blinkit + MT)
-      const b2bCur = sum((invCur||[]).filter(i => {
-        const n = (i.customer_name||'').toUpperCase().trim();
-        return b2bNames.has(n) || (!mtNames.has(n) && n !== BLINKIT_NAME.toUpperCase() && n.length > 0);
-      }));
-      // Actually be conservative: strict B2B = only explicit b2b_customers list
-      const b2bCurStrict = sum((invCur||[]).filter(i => b2bNames.has((i.customer_name||'').toUpperCase().trim())));
-      const b2bPrevStrict = sum((invPrev||[]).filter(i => b2bNames.has((i.customer_name||'').toUpperCase().trim())));
-      const b2bFyStrict = sum((invFy||[]).filter(i => b2bNames.has((i.customer_name||'').toUpperCase().trim())));
-      // Amazon: from amazon_monthly
-      const amzRow = (Array.isArray(amzMonthly)?amzMonthly:[]).find(r => String(r.month||'').startsWith(curR.ym));
-      const amzPrevRow = (Array.isArray(amzMonthly)?amzMonthly:[]).find(r => String(r.month||'').startsWith(prevR.ym));
-      const amzCur = Number(amzRow?.ordered_product_sales || 0);
-      const amzPrev = Number(amzPrevRow?.ordered_product_sales || 0);
-      const amzFy = (Array.isArray(amzMonthly)?amzMonthly:[])
+      // V67: Compute Primary (sell-in, Zoho-sourced) AND Secondary (consumer offtake) separately per channel.
+      const BLK_UP = BLINKIT_NAME.toUpperCase();
+      const isMT = n => mtNames.has(n);
+      const isB2B = n => b2bNames.has(n);
+      const inv = (arr, pred) => sum((arr||[]).filter(i => pred((i.customer_name||'').toUpperCase().trim())));
+
+      // ---------- SECONDARY (consumer offtake / sell-out) ----------
+      // Blinkit secondary: Dcluttr sales_mrp (consumer orders on Blinkit platform)
+      const blkSecCur = (BLINKIT_RECONCILED[curR.ym] || {}).total_sales || 0;
+      const blkSecPrev = (BLINKIT_RECONCILED[prevR.ym] || {}).total_sales || 0;
+      const blkSecFy = fyMonths.reduce((s, ym) => s + ((BLINKIT_RECONCILED[ym] || {}).total_sales || 0), 0);
+      // Amazon secondary: Seller Central ordered_product_sales (consumer GMV)
+      const amzFind = ym => (Array.isArray(amzMonthly)?amzMonthly:[]).find(r => String(r.month||'').startsWith(ym));
+      const amzSecCur = Number(amzFind(curR.ym)?.ordered_product_sales || 0);
+      const amzSecPrev = Number(amzFind(prevR.ym)?.ordered_product_sales || 0);
+      const amzSecFy = (Array.isArray(amzMonthly)?amzMonthly:[])
         .filter(r => fyMonths.includes(String(r.month||'').slice(0,7)))
         .reduce((s, r) => s + Number(r.ordered_product_sales || 0), 0);
+      // Shopify secondary = primary (D2C: no distributor)
+      const shopCurSum = sum(shopCur), shopPrevSum = sum(shopPrev), shopFySum = sum(shopFy);
 
-      const channels = [
-        {label: 'Blinkit', mtd: blinkitCur, last: blinkitPrev, fy: blinkitFy},
-        {label: 'Amazon', mtd: amzCur, last: amzPrev, fy: amzFy},
-        {label: 'Shopify', mtd: shopifyCur, last: shopifyPrev, fy: shopifyFy},
-        {label: 'Modern Trade', mtd: mtCur, last: mtPrev, fy: mtFy},
-        {label: 'B2B', mtd: b2bCurStrict, last: b2bPrevStrict, fy: b2bFyStrict}
+      // ---------- PRIMARY (sell-in, Zoho-invoiced revenue Curio books) ----------
+      // Blinkit primary: Zoho invoices to BLINK COMMERCE
+      const blkPriCur = inv(invCur, n => n === BLK_UP);
+      const blkPriPrev = inv(invPrev, n => n === BLK_UP);
+      const blkPriFy = inv(invFy, n => n === BLK_UP);
+      // Amazon primary: same source as secondary (Seller Central is where Curio books the revenue — no separate Zoho invoice to Amazon)
+      const amzPriCur = amzSecCur, amzPriPrev = amzSecPrev, amzPriFy = amzSecFy;
+      // Shopify primary: same as secondary
+      const shopPriCur = shopCurSum, shopPriPrev = shopPrevSum, shopPriFy = shopFySum;
+      // MT primary: Zoho invoices to MT customers
+      const mtPriCur = inv(invCur, isMT);
+      const mtPriPrev = inv(invPrev, isMT);
+      const mtPriFy = inv(invFy, isMT);
+      // B2B primary: Zoho invoices to strict B2B customers
+      const b2bPriCur = inv(invCur, isB2B);
+      const b2bPriPrev = inv(invPrev, isB2B);
+      const b2bPriFy = inv(invFy, isB2B);
+
+      const channelsPrimary = [
+        {label: 'Blinkit', mtd: blkPriCur, last: blkPriPrev, fy: blkPriFy},
+        {label: 'Amazon', mtd: amzPriCur, last: amzPriPrev, fy: amzPriFy},
+        {label: 'Shopify', mtd: shopPriCur, last: shopPriPrev, fy: shopPriFy},
+        {label: 'Modern Trade', mtd: mtPriCur, last: mtPriPrev, fy: mtPriFy},
+        {label: 'B2B', mtd: b2bPriCur, last: b2bPriPrev, fy: b2bPriFy}
+      ];
+      // Secondary only exists for Blinkit, Amazon, Shopify. MT/B2B secondary isn't available (distributors don't share sell-through).
+      const channelsSecondary = [
+        {label: 'Blinkit', mtd: blkSecCur, last: blkSecPrev, fy: blkSecFy},
+        {label: 'Amazon', mtd: amzSecCur, last: amzSecPrev, fy: amzSecFy},
+        {label: 'Shopify', mtd: shopCurSum, last: shopPrevSum, fy: shopFySum}
       ];
 
-      // V66: Three donuts side-by-side — Last month, This month (MTD), FYTD. Fixed colors per channel name.
-      const buildData = (field) => channels.map(c => ({label: c.label, value: c[field]})).filter(c => c.value > 0).sort((a,b) => b.value - a.value).slice(0, 5);
-      const dataMtd = buildData('mtd');
-      const dataLast = buildData('last');
-      const dataFy = buildData('fy');
-      if (dataMtd.length === 0 && dataLast.length === 0 && dataFy.length === 0) return;
+      const buildData = (chans, field) => chans.map(c => ({label: c.label, value: c[field]})).filter(c => c.value > 0).sort((a,b) => b.value - a.value).slice(0, 5);
+      const priMtd = buildData(channelsPrimary, 'mtd');
+      const priLast = buildData(channelsPrimary, 'last');
+      const priFy = buildData(channelsPrimary, 'fy');
+      const secMtd = buildData(channelsSecondary, 'mtd');
+      const secLast = buildData(channelsSecondary, 'last');
+      const secFy = buildData(channelsSecondary, 'fy');
+      if (!priMtd.length && !priLast.length && !priFy.length && !secMtd.length && !secLast.length && !secFy.length) return;
 
       const COLOR_MAP = {'Blinkit':'#7c5cff', 'B2B':'#f87171', 'Modern Trade':'#fbbf24', 'Shopify':'#ec4899', 'Amazon':'#60a5fa'};
       const colorFor = label => COLOR_MAP[label] || '#94a3b8';
@@ -1826,23 +1843,45 @@
       html += '<div style="font-weight:600; font-size:15px; color:#111827;">Sales by Channel</div>';
       html += '</div>';
       html += '</div>';
+      // V67: Two sections — Primary (sell-in) and Secondary (consumer offtake) — 3 donuts each
+      const sectionHdr = (title, sub) =>
+        '<div style="display:flex; align-items:baseline; gap:10px; margin:14px 0 6px; padding-bottom:4px; border-bottom:1px solid #e5e7eb;">'
+      + '<div style="font-size:13px; font-weight:700; color:#111827; letter-spacing:0.3px;">'+title+'</div>'
+      + '<div style="font-size:11px; color:#6b7280; font-weight:400;">'+sub+'</div>'
+      + '</div>';
+
+      html += sectionHdr('PRIMARY', 'Sell-in · what Curio invoices (books as revenue)');
       html += '<div style="display:flex; gap:20px; flex-wrap:wrap;">';
-      html += renderDonutHtml(dataLast, 'Last month');
-      html += renderDonutHtml(dataMtd, 'This month (MTD)', 'No sales recorded yet this month');
-      html += renderDonutHtml(dataFy, fyLabel + ' YTD');
+      html += renderDonutHtml(priLast, 'Last month');
+      html += renderDonutHtml(priMtd, 'This month (MTD)', 'No invoices yet this month');
+      html += renderDonutHtml(priFy, fyLabel + ' YTD');
+      html += '</div>';
+
+      html += sectionHdr('SECONDARY', 'Consumer offtake · Blinkit/Amazon/Shopify only (MT/B2B sell-through not tracked)');
+      html += '<div style="display:flex; gap:20px; flex-wrap:wrap;">';
+      html += renderDonutHtml(secLast, 'Last month');
+      html += renderDonutHtml(secMtd, 'This month (MTD)', 'No consumer sales yet this month');
+      html += renderDonutHtml(secFy, fyLabel + ' YTD');
       html += '</div>';
 
       panel.innerHTML = html;
 
-      // Signature + idempotent injection (include all three windows)
+      // Signature + idempotent injection (include both views)
       const sig = JSON.stringify({
-        mtd: dataMtd.map(d => ({l:d.label, v:Math.round(d.value)})),
-        last: dataLast.map(d => ({l:d.label, v:Math.round(d.value)})),
-        fy: dataFy.map(d => ({l:d.label, v:Math.round(d.value)}))
+        pri: {
+          mtd: priMtd.map(d => ({l:d.label, v:Math.round(d.value)})),
+          last: priLast.map(d => ({l:d.label, v:Math.round(d.value)})),
+          fy: priFy.map(d => ({l:d.label, v:Math.round(d.value)}))
+        },
+        sec: {
+          mtd: secMtd.map(d => ({l:d.label, v:Math.round(d.value)})),
+          last: secLast.map(d => ({l:d.label, v:Math.round(d.value)})),
+          fy: secFy.map(d => ({l:d.label, v:Math.round(d.value)}))
+        }
       });
       const existing = document.getElementById('sp-channel-donut');
-      if (existing && existing.dataset.sp66Sig === sig) return;
-      panel.dataset.sp66Sig = sig;
+      if (existing && existing.dataset.sp67Sig === sig) return;
+      panel.dataset.sp67Sig = sig;
 
       __spSelfMutating++;
       try {
