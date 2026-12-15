@@ -1,9 +1,9 @@
-/* scorepatch V65 - V64 + Sales by Channel panel now shows Last month AND This month (MTD) side-by-side */
+/* scorepatch V66 - V65 + third donut for FYTD (Indian FY Apr-Mar) */
 (function(){
   const SB_URL = 'https://cikyevecsuamzndxfpir.supabase.co/rest/v1/';
   const SB_KEY = 'sb_publishable_GOTgzhOGd5ZEhwRFqJhDOQ_LEAmPkRH';
   const BLACKLIST = ['probe','AUDIT_v11','TEST_DIAGNOSTIC'];
-  const VERSION = 'V65';
+  const VERSION = 'V66';
 
   // V51: flag to mark our own DOM mutations so observer can skip them
   let __spSelfMutating = 0;
@@ -1650,10 +1650,25 @@
       const curR = monthRange(mb);
       const prevR = monthRange(pmb);
 
+      // V66: Indian FY runs Apr 1 → Mar 31. Compute FYTD bounds (FY start → end of current month).
+      const fyStartYear = mb.m >= 4 ? mb.y : mb.y - 1;
+      const fyGte = fyStartYear + '-04-01';
+      const fyLt = curR.lt; // through end of current month (same upper bound as MTD)
+      const fyMonths = []; // list of ym strings in FYTD
+      {
+        let yy = fyStartYear, mm = 4;
+        while (yy < mb.y || (yy === mb.y && mm <= mb.m)) {
+          fyMonths.push(yy + '-' + String(mm).padStart(2,'0'));
+          mm++;
+          if (mm > 12) { mm = 1; yy++; }
+        }
+      }
+      const fyLabel = 'FY' + String((fyStartYear + 1) % 100).padStart(2,'0');
+
       const hdr = {apikey: SB_KEY, Authorization: 'Bearer '+SB_KEY};
       const paginate = async (url) => {
         let all = [], off = 0;
-        for (let i = 0; i < 10; i++) {
+        for (let i = 0; i < 20; i++) {
           const r = await fetch(url + '&limit=1000&offset='+off, {headers:hdr});
           const b = await r.json();
           if (!Array.isArray(b) || b.length === 0) break;
@@ -1664,15 +1679,17 @@
         return all;
       };
 
-      // Fetch all sources for both current + previous month
-      const [mtCustR, b2bCustR, shopCur, shopPrev, invCur, invPrev, amzMonthly] = await Promise.all([
+      // Fetch all sources for current month + previous month + FYTD
+      const [mtCustR, b2bCustR, shopCur, shopPrev, shopFy, invCur, invPrev, invFy, amzMonthly] = await Promise.all([
         fetch(SB_URL+'mt_customers?select=customer_name', {headers:hdr}).then(r=>r.json()).catch(()=>[]),
         fetch(SB_URL+'b2b_customers?select=customer_name', {headers:hdr}).then(r=>r.json()).catch(()=>[]),
         paginate(SB_URL+'sales_shopify?select=total&order_date=gte.'+curR.gte+'&order_date=lt.'+curR.lt),
         paginate(SB_URL+'sales_shopify?select=total&order_date=gte.'+prevR.gte+'&order_date=lt.'+prevR.lt),
+        paginate(SB_URL+'sales_shopify?select=total&order_date=gte.'+fyGte+'&order_date=lt.'+fyLt),
         paginate(SB_URL+'zoho_invoices?select=customer_name,total&date=gte.'+curR.gte+'&date=lt.'+curR.lt),
         paginate(SB_URL+'zoho_invoices?select=customer_name,total&date=gte.'+prevR.gte+'&date=lt.'+prevR.lt),
-        fetch(SB_URL+'amazon_monthly?select=month,ordered_product_sales&order=month.desc&limit=12', {headers:hdr}).then(r=>r.json()).catch(()=>[])
+        paginate(SB_URL+'zoho_invoices?select=customer_name,total&date=gte.'+fyGte+'&date=lt.'+fyLt),
+        fetch(SB_URL+'amazon_monthly?select=month,ordered_product_sales&order=month.desc&limit=24', {headers:hdr}).then(r=>r.json()).catch(()=>[])
       ]);
 
       const mtNames = new Set((Array.isArray(mtCustR)?mtCustR:[]).map(c => (c.customer_name||'').toUpperCase().trim()));
@@ -1683,12 +1700,15 @@
       // Blinkit: from BLINKIT_RECONCILED (Dcluttr-sourced)
       const blinkitCur = (BLINKIT_RECONCILED[curR.ym] || {}).total_sales || 0;
       const blinkitPrev = (BLINKIT_RECONCILED[prevR.ym] || {}).total_sales || 0;
+      const blinkitFy = fyMonths.reduce((s, ym) => s + ((BLINKIT_RECONCILED[ym] || {}).total_sales || 0), 0);
       // Shopify: sum direct
       const shopifyCur = sum(shopCur);
       const shopifyPrev = sum(shopPrev);
+      const shopifyFy = sum(shopFy);
       // MT: Zoho invoices to MT customers (exclude Blinkit)
       const mtCur = sum((invCur||[]).filter(i => mtNames.has((i.customer_name||'').toUpperCase().trim())));
       const mtPrev = sum((invPrev||[]).filter(i => mtNames.has((i.customer_name||'').toUpperCase().trim())));
+      const mtFy = sum((invFy||[]).filter(i => mtNames.has((i.customer_name||'').toUpperCase().trim())));
       // B2B: Zoho invoices to B2B customers (exclude Blinkit + MT)
       const b2bCur = sum((invCur||[]).filter(i => {
         const n = (i.customer_name||'').toUpperCase().trim();
@@ -1697,25 +1717,30 @@
       // Actually be conservative: strict B2B = only explicit b2b_customers list
       const b2bCurStrict = sum((invCur||[]).filter(i => b2bNames.has((i.customer_name||'').toUpperCase().trim())));
       const b2bPrevStrict = sum((invPrev||[]).filter(i => b2bNames.has((i.customer_name||'').toUpperCase().trim())));
+      const b2bFyStrict = sum((invFy||[]).filter(i => b2bNames.has((i.customer_name||'').toUpperCase().trim())));
       // Amazon: from amazon_monthly
       const amzRow = (Array.isArray(amzMonthly)?amzMonthly:[]).find(r => String(r.month||'').startsWith(curR.ym));
       const amzPrevRow = (Array.isArray(amzMonthly)?amzMonthly:[]).find(r => String(r.month||'').startsWith(prevR.ym));
       const amzCur = Number(amzRow?.ordered_product_sales || 0);
       const amzPrev = Number(amzPrevRow?.ordered_product_sales || 0);
+      const amzFy = (Array.isArray(amzMonthly)?amzMonthly:[])
+        .filter(r => fyMonths.includes(String(r.month||'').slice(0,7)))
+        .reduce((s, r) => s + Number(r.ordered_product_sales || 0), 0);
 
       const channels = [
-        {label: 'Blinkit', mtd: blinkitCur, last: blinkitPrev},
-        {label: 'Amazon', mtd: amzCur, last: amzPrev},
-        {label: 'Shopify', mtd: shopifyCur, last: shopifyPrev},
-        {label: 'Modern Trade', mtd: mtCur, last: mtPrev},
-        {label: 'B2B', mtd: b2bCurStrict, last: b2bPrevStrict}
+        {label: 'Blinkit', mtd: blinkitCur, last: blinkitPrev, fy: blinkitFy},
+        {label: 'Amazon', mtd: amzCur, last: amzPrev, fy: amzFy},
+        {label: 'Shopify', mtd: shopifyCur, last: shopifyPrev, fy: shopifyFy},
+        {label: 'Modern Trade', mtd: mtCur, last: mtPrev, fy: mtFy},
+        {label: 'B2B', mtd: b2bCurStrict, last: b2bPrevStrict, fy: b2bFyStrict}
       ];
 
-      // V65: Two donuts side-by-side — This month (MTD) + Last month. Fixed colors per channel name so they match across both.
+      // V66: Three donuts side-by-side — Last month, This month (MTD), FYTD. Fixed colors per channel name.
       const buildData = (field) => channels.map(c => ({label: c.label, value: c[field]})).filter(c => c.value > 0).sort((a,b) => b.value - a.value).slice(0, 5);
       const dataMtd = buildData('mtd');
       const dataLast = buildData('last');
-      if (dataMtd.length === 0 && dataLast.length === 0) return;
+      const dataFy = buildData('fy');
+      if (dataMtd.length === 0 && dataLast.length === 0 && dataFy.length === 0) return;
 
       const COLOR_MAP = {'Blinkit':'#7c5cff', 'B2B':'#f87171', 'Modern Trade':'#fbbf24', 'Shopify':'#ec4899', 'Amazon':'#60a5fa'};
       const colorFor = label => COLOR_MAP[label] || '#94a3b8';
@@ -1724,7 +1749,7 @@
       // Build donut panel
       const panel = document.createElement('div');
       panel.id = 'sp-channel-donut';
-      panel.style.cssText = 'margin:14px 0; padding:16px 18px; background:#fff; border:1px solid #e5e7eb; border-radius:8px; max-width:900px;';
+      panel.style.cssText = 'margin:14px 0; padding:16px 18px; background:#fff; border:1px solid #e5e7eb; border-radius:8px; max-width:100%;';
 
       // SVG geometry — one donut
       const CW = 400, CH = 220;
@@ -1801,21 +1826,23 @@
       html += '<div style="font-weight:600; font-size:15px; color:#111827;">Sales by Channel</div>';
       html += '</div>';
       html += '</div>';
-      html += '<div style="display:flex; gap:24px; flex-wrap:wrap;">';
+      html += '<div style="display:flex; gap:20px; flex-wrap:wrap;">';
       html += renderDonutHtml(dataLast, 'Last month');
       html += renderDonutHtml(dataMtd, 'This month (MTD)', 'No sales recorded yet this month');
+      html += renderDonutHtml(dataFy, fyLabel + ' YTD');
       html += '</div>';
 
       panel.innerHTML = html;
 
-      // Signature + idempotent injection (include both windows)
+      // Signature + idempotent injection (include all three windows)
       const sig = JSON.stringify({
         mtd: dataMtd.map(d => ({l:d.label, v:Math.round(d.value)})),
-        last: dataLast.map(d => ({l:d.label, v:Math.round(d.value)}))
+        last: dataLast.map(d => ({l:d.label, v:Math.round(d.value)})),
+        fy: dataFy.map(d => ({l:d.label, v:Math.round(d.value)}))
       });
       const existing = document.getElementById('sp-channel-donut');
-      if (existing && existing.dataset.sp65Sig === sig) return;
-      panel.dataset.sp65Sig = sig;
+      if (existing && existing.dataset.sp66Sig === sig) return;
+      panel.dataset.sp66Sig = sig;
 
       __spSelfMutating++;
       try {
