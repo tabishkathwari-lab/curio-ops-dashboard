@@ -1,9 +1,9 @@
-/* scorepatch V64 - V63 + fix donut arc sweep flags (over the top, not under) */
+/* scorepatch V65 - V64 + Sales by Channel panel now shows Last month AND This month (MTD) side-by-side */
 (function(){
   const SB_URL = 'https://cikyevecsuamzndxfpir.supabase.co/rest/v1/';
   const SB_KEY = 'sb_publishable_GOTgzhOGd5ZEhwRFqJhDOQ_LEAmPkRH';
   const BLACKLIST = ['probe','AUDIT_v11','TEST_DIAGNOSTIC'];
-  const VERSION = 'V64';
+  const VERSION = 'V65';
 
   // V51: flag to mark our own DOM mutations so observer can skip them
   let __spSelfMutating = 0;
@@ -1711,43 +1711,28 @@
         {label: 'B2B', mtd: b2bCurStrict, last: b2bPrevStrict}
       ];
 
-      // Prefer whichever window has MORE channels represented (richer picture). Ties go to MTD.
-      const mtdChannels = channels.filter(c => c.mtd > 1000).length;
-      const lastChannels = channels.filter(c => c.last > 1000).length;
-      const useField = mtdChannels >= lastChannels ? 'mtd' : 'last';
-      const windowLabel = useField === 'mtd' ? 'This month (MTD)' : 'Last month';
-      const data = channels.map(c => ({label: c.label, value: c[useField]})).filter(c => c.value > 0).sort((a,b) => b.value - a.value);
-      if (data.length === 0) return;
-      const totalAll = data.reduce((s,c) => s + c.value, 0);
-      // Show top 5 channels (should be all of them since we have 5)
-      const topN = data.slice(0, 5);
-      const totalShown = topN.reduce((s,c) => s + c.value, 0);
+      // V65: Two donuts side-by-side — This month (MTD) + Last month. Fixed colors per channel name so they match across both.
+      const buildData = (field) => channels.map(c => ({label: c.label, value: c[field]})).filter(c => c.value > 0).sort((a,b) => b.value - a.value).slice(0, 5);
+      const dataMtd = buildData('mtd');
+      const dataLast = buildData('last');
+      if (dataMtd.length === 0 && dataLast.length === 0) return;
 
-      const CHANNEL_COLORS = ['#7c5cff', '#f87171', '#fbbf24', '#ec4899', '#60a5fa'];
+      const COLOR_MAP = {'Blinkit':'#7c5cff', 'B2B':'#f87171', 'Modern Trade':'#fbbf24', 'Shopify':'#ec4899', 'Amazon':'#60a5fa'};
+      const colorFor = label => COLOR_MAP[label] || '#94a3b8';
       const fmtInr = v => v >= 1e7 ? '₹'+(v/1e7).toFixed(2)+'Cr' : v >= 1e5 ? '₹'+(v/1e5).toFixed(2)+'L' : v >= 1000 ? '₹'+(v/1000).toFixed(1)+'K' : '₹'+Math.round(v);
 
       // Build donut panel
       const panel = document.createElement('div');
       panel.id = 'sp-channel-donut';
-      panel.style.cssText = 'margin:14px 0; padding:16px 18px; background:#fff; border:1px solid #e5e7eb; border-radius:8px; max-width:420px;';
+      panel.style.cssText = 'margin:14px 0; padding:16px 18px; background:#fff; border:1px solid #e5e7eb; border-radius:8px; max-width:900px;';
 
-      let html = '';
-      html += '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">';
-      html += '<div style="display:flex; align-items:center; gap:8px;">';
-      html += '<div style="width:22px; height:22px; background:#fef08a; border-radius:4px; display:flex; align-items:center; justify-content:center; font-size:12px;">💰</div>';
-      html += '<div style="font-weight:600; font-size:15px; color:#111827;">Sales by Channel</div>';
-      html += '</div>';
-      html += '<div style="font-size:11px; color:#6b7280;">'+windowLabel+'</div>';
-      html += '</div>';
-
-      // V63: Clean filled half-donut segments (no blobs from rounded stroke caps)
+      // SVG geometry — one donut
       const CW = 400, CH = 220;
       const cx = CW/2, cy = CH - 18;
       const outerR = 130, innerR = 90;
-      const GAP_RAD = 0.012; // tiny gap, applied as angle trim per segment
+      const GAP_RAD = 0.012;
 
       function donutWedge(a1, a2) {
-        // a1 > a2 (angle decreasing clockwise from left to right across the top)
         const span = a1 - a2;
         const largeArc = span > Math.PI ? 1 : 0;
         const cos = Math.cos, sin = Math.sin;
@@ -1755,7 +1740,6 @@
         const pO2x = cx + outerR*cos(a2), pO2y = cy - outerR*sin(a2);
         const pI2x = cx + innerR*cos(a2), pI2y = cy - innerR*sin(a2);
         const pI1x = cx + innerR*cos(a1), pI1y = cy - innerR*sin(a1);
-        // In SVG (Y-down), sweep=1 traces the short arc OVER the top (clockwise on screen) for our half-donut.
         return 'M '+pO1x.toFixed(2)+' '+pO1y.toFixed(2)
              + ' A '+outerR+' '+outerR+' 0 '+largeArc+' 1 '+pO2x.toFixed(2)+' '+pO2y.toFixed(2)
              + ' L '+pI2x.toFixed(2)+' '+pI2y.toFixed(2)
@@ -1763,49 +1747,75 @@
              + ' Z';
       }
 
-      let arcSegments = '';
-      let angleStart = Math.PI;
-      const useGap = topN.length > 1;
-      topN.forEach((c, idx) => {
-        const span = (c.value / totalShown) * Math.PI;
-        const gap = useGap ? GAP_RAD/2 : 0;
-        const a1 = angleStart - gap;
-        const a2 = angleStart - span + gap;
-        const color = CHANNEL_COLORS[idx];
-        arcSegments += '<path d="'+donutWedge(a1, a2)+'" fill="'+color+'" stroke="#fff" stroke-width="0.5"/>';
-        angleStart -= span;
-      });
+      function renderDonutHtml(topN, windowLabel, emptyMsg) {
+        let h = '';
+        h += '<div style="flex:1; min-width:300px;">';
+        h += '<div style="font-size:12px; color:#6b7280; text-align:center; margin-bottom:6px; font-weight:500;">'+windowLabel+'</div>';
+        if (topN.length === 0) {
+          h += '<div style="height:220px; display:flex; align-items:center; justify-content:center; color:#9ca3af; font-size:13px;">'+(emptyMsg||'No data yet')+'</div>';
+          h += '</div>';
+          return h;
+        }
+        const totalAll = topN.reduce((s,c) => s + c.value, 0);
+        const totalShown = totalAll;
+        let arcSegments = '';
+        let angleStart = Math.PI;
+        const useGap = topN.length > 1;
+        topN.forEach((c) => {
+          const span = (c.value / totalShown) * Math.PI;
+          const gap = useGap ? GAP_RAD/2 : 0;
+          const a1 = angleStart - gap;
+          const a2 = angleStart - span + gap;
+          arcSegments += '<path d="'+donutWedge(a1, a2)+'" fill="'+colorFor(c.label)+'" stroke="#fff" stroke-width="0.5"/>';
+          angleStart -= span;
+        });
+        h += '<svg viewBox="0 0 '+CW+' '+CH+'" style="width:100%; max-width:400px; height:220px; display:block; margin:0 auto;" preserveAspectRatio="xMidYMax meet">';
+        h += arcSegments;
+        h += '<text x="'+cx+'" y="'+(cy - 42)+'" text-anchor="middle" font-size="12" fill="#9ca3af" font-weight="500" letter-spacing="0.5">TOTAL</text>';
+        h += '<text x="'+cx+'" y="'+(cy - 14)+'" text-anchor="middle" font-size="26" fill="#111827" font-weight="700" font-variant-numeric="tabular-nums">'+fmtInr(totalAll)+'</text>';
+        h += '</svg>';
+        // Legend
+        h += '<div style="display:flex; flex-direction:column; gap:10px; margin-top:12px;">';
+        topN.forEach((c) => {
+          const pct = totalAll > 0 ? (c.value/totalAll*100) : 0;
+          h += '<div style="display:flex; align-items:center; justify-content:space-between; font-size:14px;">';
+          h += '<div style="display:flex; align-items:center; gap:10px;">';
+          h += '<span style="display:inline-block; width:10px; height:10px; background:'+colorFor(c.label)+'; border-radius:50%;"></span>';
+          h += '<span style="color:#111827;">'+c.label+'</span>';
+          h += '</div>';
+          h += '<div style="display:flex; align-items:center; gap:14px;">';
+          h += '<span style="font-weight:700; color:#111827; font-variant-numeric:tabular-nums;">'+fmtInr(c.value)+'</span>';
+          h += '<span style="background:#f3f4f6; color:#6b7280; padding:2px 8px; border-radius:4px; font-size:12px; font-weight:500; font-variant-numeric:tabular-nums; min-width:46px; text-align:center;">'+pct.toFixed(1)+'%</span>';
+          h += '</div>';
+          h += '</div>';
+        });
+        h += '</div>';
+        h += '</div>';
+        return h;
+      }
 
-      html += '<svg viewBox="0 0 '+CW+' '+CH+'" style="width:100%; max-width:420px; height:220px; display:block; margin:0 auto;" preserveAspectRatio="xMidYMax meet">';
-      html += arcSegments;
-      html += '<text x="'+cx+'" y="'+(cy - 42)+'" text-anchor="middle" font-size="12" fill="#9ca3af" font-weight="500" letter-spacing="0.5">TOTAL</text>';
-      html += '<text x="'+cx+'" y="'+(cy - 14)+'" text-anchor="middle" font-size="26" fill="#111827" font-weight="700" font-variant-numeric="tabular-nums">'+fmtInr(totalAll)+'</text>';
-      html += '</svg>';
-
-      // Legend
-      html += '<div style="display:flex; flex-direction:column; gap:10px; margin-top:12px;">';
-      topN.forEach((c, idx) => {
-        const pct = totalAll > 0 ? (c.value/totalAll*100) : 0;
-        html += '<div style="display:flex; align-items:center; justify-content:space-between; font-size:14px;">';
-        html += '<div style="display:flex; align-items:center; gap:10px;">';
-        html += '<span style="display:inline-block; width:10px; height:10px; background:'+CHANNEL_COLORS[idx]+'; border-radius:50%;"></span>';
-        html += '<span style="color:#111827;">'+c.label+'</span>';
-        html += '</div>';
-        html += '<div style="display:flex; align-items:center; gap:14px;">';
-        html += '<span style="font-weight:700; color:#111827; font-variant-numeric:tabular-nums;">'+fmtInr(c.value)+'</span>';
-        html += '<span style="background:#f3f4f6; color:#6b7280; padding:2px 8px; border-radius:4px; font-size:12px; font-weight:500; font-variant-numeric:tabular-nums; min-width:46px; text-align:center;">'+pct.toFixed(1)+'%</span>';
-        html += '</div>';
-        html += '</div>';
-      });
+      let html = '';
+      html += '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">';
+      html += '<div style="display:flex; align-items:center; gap:8px;">';
+      html += '<div style="width:22px; height:22px; background:#fef08a; border-radius:4px; display:flex; align-items:center; justify-content:center; font-size:12px;">💰</div>';
+      html += '<div style="font-weight:600; font-size:15px; color:#111827;">Sales by Channel</div>';
+      html += '</div>';
+      html += '</div>';
+      html += '<div style="display:flex; gap:24px; flex-wrap:wrap;">';
+      html += renderDonutHtml(dataLast, 'Last month');
+      html += renderDonutHtml(dataMtd, 'This month (MTD)', 'No sales recorded yet this month');
       html += '</div>';
 
       panel.innerHTML = html;
 
-      // Signature + idempotent injection
-      const sig = JSON.stringify({useField, data: topN.map(d => ({l:d.label, v:Math.round(d.value)})), total: Math.round(totalAll)});
+      // Signature + idempotent injection (include both windows)
+      const sig = JSON.stringify({
+        mtd: dataMtd.map(d => ({l:d.label, v:Math.round(d.value)})),
+        last: dataLast.map(d => ({l:d.label, v:Math.round(d.value)}))
+      });
       const existing = document.getElementById('sp-channel-donut');
-      if (existing && existing.dataset.sp64Sig === sig) return;
-      panel.dataset.sp64Sig = sig;
+      if (existing && existing.dataset.sp65Sig === sig) return;
+      panel.dataset.sp65Sig = sig;
 
       __spSelfMutating++;
       try {
